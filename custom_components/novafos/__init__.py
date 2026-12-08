@@ -67,21 +67,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
         measurement_point_id=entry.data.get("measurement_point_id"),
     )
     coordinator = NovafosUpdateCoordinator(hass, api, entry)
-    login = hass.data[MITID_LOGIN]
-    initial_token = login.take_initial_token(entry.unique_id)
-    if initial_token:
-        try:
-            await coordinator.async_sync_with_token(initial_token)
-        except HomeAssistantError:
-            _LOGGER.warning(
-                "Initial MitID sync failed for %s; use Sync with MitID to retry",
-                entry.entry_id,
-            )
-            await coordinator.async_refresh()
-        finally:
-            del initial_token
-    else:
-        await coordinator.async_refresh()
+    await coordinator.async_refresh()
     # This one repeats connecting to the API until first success.
     # NOTE: Disabled because of login screen reCAPTCHA - need a valid token to perform refresh.
     # await coordinator.async_config_entry_first_refresh()
@@ -99,7 +85,28 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
 
     await async_setup_services(hass, coordinator)
 
+    login = hass.data[MITID_LOGIN]
+    if initial_token := login.take_initial_token(entry.unique_id):
+        entry.async_create_background_task(
+            hass,
+            _async_initial_mitid_sync(coordinator, initial_token),
+            f"Novafos initial MitID sync for {entry.entry_id}",
+        )
+
     return True
+
+
+async def _async_initial_mitid_sync(
+    coordinator: NovafosUpdateCoordinator, token: str
+) -> None:
+    """Import MitID history without blocking entry setup."""
+    try:
+        await coordinator.async_sync_with_token(token)
+    except HomeAssistantError:
+        _LOGGER.warning(
+            "Initial MitID sync failed for %s; use Sync with MitID to retry",
+            coordinator.entry.entry_id,
+        )
 
 
 async def async_unload_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:

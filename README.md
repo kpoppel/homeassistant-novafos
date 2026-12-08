@@ -59,6 +59,7 @@ Enabling external statistics backfills from that history without a new MitID app
 2. Enter your MitID user ID and unlock the MitID app. Scan the rotating QR code shown in the setup dialog,
    or use the one-time code if that option is enabled in your MitID app.
 3. After approval, setup continues automatically so you can select the address and meter.
+   The first history import runs in the background after setup and can take several minutes.
 
 To update later, use the **Novafos MitID** dashboard card, select a meter, and click **Sync with MitID**.
 The sign-in form is hidden during approval and import. Afterward, the form reappears with the same meter selected,

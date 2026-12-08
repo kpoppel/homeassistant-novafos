@@ -1,5 +1,6 @@
 """Statistics import tests for the Novafos coordinator."""
 
+import asyncio
 from datetime import date, datetime, timedelta, timezone
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock
@@ -15,6 +16,7 @@ from homeassistant.components.recorder.models import (
 from homeassistant.components.recorder.statistics import valid_statistic_id
 from homeassistant.components.sensor import SensorStateClass
 
+from custom_components import novafos as integration
 from custom_components.novafos import coordinator as coordinator_module
 from custom_components.novafos.config_flow import OptionsFlowHandler
 from custom_components.novafos.const import (
@@ -26,8 +28,62 @@ from custom_components.novafos.const import (
 from custom_components.novafos.coordinator import (
     NovafosUpdateCoordinator,
 )
+from custom_components.novafos.mitid_login import MITID_LOGIN
 from custom_components.novafos.services import async_setup_services
 from custom_components.novafos.sensor import async_setup_entry as async_setup_sensors
+
+
+@pytest.mark.asyncio
+async def test_entry_setup_finishes_before_initial_mitid_import(monkeypatch):
+    import_started = asyncio.Event()
+    allow_import_to_finish = asyncio.Event()
+    forward_platforms = AsyncMock()
+
+    async def sync(token):
+        forward_platforms.assert_awaited_once()
+        import_started.set()
+        await allow_import_to_finish.wait()
+
+    coordinator = Mock(
+        async_refresh=AsyncMock(), async_sync_with_token=AsyncMock(side_effect=sync)
+    )
+    monkeypatch.setattr(
+        integration, "NovafosUpdateCoordinator", Mock(return_value=coordinator)
+    )
+    monkeypatch.setattr(integration, "async_setup_services", AsyncMock())
+    login = Mock()
+    login.take_initial_token.return_value = "one-shot-token"
+    hass = SimpleNamespace(
+        config=SimpleNamespace(time_zone="Europe/Copenhagen"),
+        config_entries=SimpleNamespace(async_forward_entry_setups=forward_platforms),
+        data={MITID_LOGIN: login},
+    )
+    tasks = []
+
+    def schedule(_hass, target, name):
+        task = asyncio.create_task(target, name=name)
+        tasks.append(task)
+        return task
+
+    entry = Mock(
+        entry_id="entry-id",
+        unique_id="meter-id",
+        data={},
+        options={METHOD: MITID},
+        async_create_background_task=schedule,
+    )
+
+    try:
+        assert await asyncio.wait_for(integration.async_setup_entry(hass, entry), 1)
+        await asyncio.wait_for(import_started.wait(), 1)
+        assert len(tasks) == 1 and not tasks[0].done()
+        coordinator.async_refresh.assert_awaited_once()
+        coordinator.async_sync_with_token.assert_awaited_once_with("one-shot-token")
+        login.take_initial_token.assert_called_once_with("meter-id")
+    finally:
+        allow_import_to_finish.set()
+        for task in tasks:
+            await task
 
 
 @pytest.mark.asyncio
