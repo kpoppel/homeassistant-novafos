@@ -144,5 +144,10 @@ coverage.xml
 
 
 # Home Assistant configuration
-config/*
+config*/*
 !config/configuration.yaml
+
+# Keep the Novafos integration and its package initializer; ignore other integrations.
+/custom_components/*
+!/custom_components/__init__.py
+!/custom_components/novafos/

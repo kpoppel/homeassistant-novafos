@@ -1,4 +1,7 @@
 # Running tests (development)
+
+In VS Code, use **Dev Containers: Reopen in Container** to start the development environment. The Python feature's optional pipx tools are disabled because their installation fails with Python 3.14. The container runs `scripts/setup` to install the project's dependencies, including pytest and Ruff.
+
 If Home Assistant is installed as stand-alone using pip install and a venv:
 
 ```
