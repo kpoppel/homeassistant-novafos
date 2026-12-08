@@ -1,7 +1,30 @@
 {
+    "selector": {
+        "auth_method": {"options": {"manual": "Manuelt adgangstoken", "mitid": "MitID"}},
+        "municipality": {
+            "options": {
+                "alleroed": "Allerød",
+                "ballerup": "Ballerup",
+                "egedal": "Egedal",
+                "furesoe": "Furesø",
+                "frederikssund": "Frederikssund",
+                "gentofte": "Gentofte",
+                "gladsaxe": "Gladsaxe",
+                "hoersholm": "Hørsholm",
+                "rudersdal": "Rudersdal",
+                "manual_portal": "Indtast loginadressen manuelt"
+            }
+        }
+    },
     "config": {
         "abort": {
             "already_configured": "Integrationen er allerede konfigureret"
+        },
+        "progress": {
+            "mitid_starting": "Åbn og lås MitID-appen op.",
+            "mitid_qr": "Scan denne QR-kode i MitID-appen, og godkend derefter.\n\n![MitID QR-kode]({image_url})",
+            "mitid_otp": "Indtast denne engangskode i MitID-appen, og godkend derefter.\n\n## {code}",
+            "mitid_verified": "Godkend anmodningen i MitID-appen, hvis du bliver bedt om det. Opsætningen fortsætter automatisk."
         },
         "error": {
             "cannot_connect": "Kunne ikke få forbindelse",
@@ -10,14 +33,33 @@
             "no_meters": "Der blev ikke fundet aktive vand- eller varmemålere på adressen.",
             "invalid_address": "Vælg en af de tilgængelige adresser.",
             "invalid_meter": "Vælg en af de tilgængelige målere.",
+            "invalid_portal": "Indtast HTTPS-loginadressen til Min Forsyning for dit vandværk, inklusive værksnummeret.",
+            "mitid_busy": "Et MitID-login er allerede i gang. Afslut eller annuller det, før du prøver igen.",
+            "mitid_failed": "MitID-login mislykkedes. Tjek dit bruger-ID, og prøv igen. Hvis du valgte den forkerte kommune, skal du lukke dialogen og begynde forfra.",
+            "mitid_retry": "MitID-login blev ikke gennemført eller er udløbet. Prøv igen.",
             "unknown": "Uventet fejl"
         },
         "step": {
             "user": {
                 "data": {
                     "name": "Sensornavn Præfix",
+                    "auth_method": "Loginmetode",
                     "use_external_statistics": "Opret eksterne timestatistikker til forbrugstendenser"
                 }
+            },
+            "mitid_municipality": {
+                "title": "Vælg din kommune",
+                "description": "Vælg kommunen for din Novafos-regning. Hvis den ikke er på listen, eller hvis du bruger en anden Min Forsyning-portal, kan du indtaste loginadressen manuelt.",
+                "data": {"municipality": "Kommune på regningen"}
+            },
+            "mitid_start": {
+                "title": "Log ind med MitID",
+                "description": "Dit MitID-bruger-ID bruges kun til denne godkendelse.",
+                "data": {"mitid_portal": "Loginadresse til Min Forsyning", "mitid_username": "MitID-bruger-ID"},
+                "data_description": {"mitid_portal": "Kopiér loginadressen til dit vandværk fra Novafos' regningsside."}
+            },
+            "mitid_wait": {
+                "title": "Godkend med MitID-appen"
             },
             "address": {
                 "title": "Adresse",
@@ -40,9 +82,18 @@
         }
     },
     "options": {
+        "error": {
+            "invalid_portal": "Indtast HTTPS-loginadressen til Min Forsyning for dit vandværk, inklusive værksnummeret."
+        },
         "step": {
+            "mitid_settings": {
+                "title": "MitID-indstillinger",
+                "description": "Når indstillingerne er gemt, kan måleren synkroniseres fra Novafos MitID-kortet på dashboardet.",
+                "data": {"mitid_portal": "Loginadresse til Min Forsyning"}
+            },
             "init": {
                 "data": {
+                    "auth_method": "Loginmetode",
                     "access_token": "Indsæt adgangstoken til opsætning eller opdatering af sensorer",
                     "use_external_statistics": "Opret eksterne timestatistikker til forbrugstendenser"
                 }

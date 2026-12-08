@@ -1,7 +1,30 @@
 {
+    "selector": {
+        "auth_method": {"options": {"manual": "Manual access token", "mitid": "MitID"}},
+        "municipality": {
+            "options": {
+                "alleroed": "Allerød",
+                "ballerup": "Ballerup",
+                "egedal": "Egedal",
+                "furesoe": "Furesø",
+                "frederikssund": "Frederikssund",
+                "gentofte": "Gentofte",
+                "gladsaxe": "Gladsaxe",
+                "hoersholm": "Hørsholm",
+                "rudersdal": "Rudersdal",
+                "manual_portal": "Enter a login URL manually"
+            }
+        }
+    },
     "config": {
         "abort": {
             "already_configured": "Integration is already configured"
+        },
+        "progress": {
+            "mitid_starting": "Open and unlock the MitID app.",
+            "mitid_qr": "Scan this QR code in the MitID app, then approve.\n\n![MitID QR code]({image_url})",
+            "mitid_otp": "Enter this one-time code in the MitID app, then approve.\n\n## {code}",
+            "mitid_verified": "Approve the request in the MitID app if prompted. Setup will continue automatically."
         },
         "error": {
             "cannot_connect": "Failed to connect",
@@ -10,14 +33,33 @@
             "no_meters": "No active water or heating meters were found at this address.",
             "invalid_address": "Select one of the available addresses.",
             "invalid_meter": "Select one of the available meters.",
+            "invalid_portal": "Enter the HTTPS Min Forsyning login URL for your waterworks, including its plant number.",
+            "mitid_busy": "A MitID sign-in is already in progress. Finish or cancel it before retrying.",
+            "mitid_failed": "MitID sign-in failed. Check your user ID and try again. If you chose the wrong municipality, close this dialog and start again.",
+            "mitid_retry": "The MitID sign-in did not complete or expired. Try again.",
             "unknown": "Unexpected error"
         },
         "step": {
             "user": {
                 "data": {
                     "name": "Sensor Name Prefix",
+                    "auth_method": "Authentication method",
                     "use_external_statistics": "Create external hourly consumption statistics for trend graphs"
                 }
+            },
+            "mitid_municipality": {
+                "title": "Choose your billing municipality",
+                "description": "Choose the municipality for your Novafos bill. If it is not listed or you use a different Min Forsyning portal, you can enter its login URL manually.",
+                "data": {"municipality": "Billing municipality"}
+            },
+            "mitid_start": {
+                "title": "Sign in with MitID",
+                "description": "Your MitID user ID is only used for this approval.",
+                "data": {"mitid_portal": "Min Forsyning login URL", "mitid_username": "MitID user ID"},
+                "data_description": {"mitid_portal": "Copy the login URL for your waterworks from the Novafos billing page."}
+            },
+            "mitid_wait": {
+                "title": "Approve with the MitID app"
             },
             "address": {
                 "title": "Address",
@@ -39,9 +81,18 @@
         }
     },
     "options": {
+        "error": {
+            "invalid_portal": "Enter the HTTPS Min Forsyning login URL for your waterworks, including its plant number."
+        },
         "step": {
+            "mitid_settings": {
+                "title": "MitID settings",
+                "description": "After saving, use the Novafos MitID dashboard card to sync this meter.",
+                "data": {"mitid_portal": "Min Forsyning login URL"}
+            },
             "init": {
                 "data": {
+                    "auth_method": "Authentication method",
                     "access_token": "Insert a working access token (leave blank to keep current token)",
                     "use_external_statistics": "Create external hourly consumption statistics for trend graphs"
                 }

@@ -29,65 +29,73 @@ Fully configurable through config flow.
   2. Add new and search for Novafos
   3. Enter your name for the sensors, default is "Novafos". Different instances can use the same name.
   4. Leave external hourly consumption statistics enabled to use min/max/mean and consumption trends in Statistics Graph cards.
-  5. Enter a valid access token to retrieve your addresses.
+  5. Use **MitID** (selected by default) or choose **Manual access token** to retrieve your addresses.
   6. Select an address. If the account has only one address, it is selected automatically.
   7. Select a water or heating meter at that address. A single available meter is selected automatically.
 
 Repeat **Add integration** for each meter you want to monitor. For two addresses with one water meter and one heating
-meter each, add four instances. Reuse the same access token for addresses linked to the same account.
+meter each, add four instances. For manual authentication, reuse the same access token for addresses linked to the same account.
 
 Use the sensor and statistic IDs assigned to your meter when configuring dashboards. For example:
 * Sensor entity: `sensor.novafos_12345678_44556677_water_statistics`
 * External statistic: `novafos:12345678_44556677_water_hourly_consumption`
 
-To update an access token for one instance, open its **Configure** dialog. To update all loaded instances, call
+To update a manual access token for one instance, open its **Configure** dialog. To update all loaded manual-token instances, call
 `novafos.update_token`. If your instances use separate logins, supply `config_entry_id` to target the intended instance.
 
 Use **Configure** to enable or disable external statistics. The main hourly `sensor.*` history is always recorded.
 
 ---
-# Notice on integration status and ways to login
+# Login methods
 ---
 
-The integration works only off valid Bearer tokens extracted from a 'proper' login on the Novafos website.
-If you want to make it really easy, you may want to check out the Chrome extension I wrote for that very purpose.
-Check this repository: https://github.com/kpoppel/homeassistant-novafos-chrome-addon
+## MitID in Home Assistant
 
-Unfortunately Novafos and KMD "Easy-Energy" does not care anything about secure machine-usable access to their customer's
-data, except through their own services, like the website, and the proprietary Watts app.
+1. Select **MitID** during setup, then choose the municipality for your Novafos bill. Home Assistant uses the
+   corresponding Min Forsyning login URL. If your municipality is missing or uses a different portal, choose
+   **Enter a login URL manually** and copy your login URL from the [Novafos billing page](https://novafos.dk/selvbetjening/regninger).
+2. Enter your MitID user ID and unlock the MitID app. Scan the rotating QR code shown in the setup dialog,
+   or use the one-time code if that option is enabled in your MitID app.
+3. After approval, setup continues automatically so you can select the address and meter.
 
-The extension used to be able to login using OICD (which is pretty safe, right), or email/password combination, but through
-the introduction of reCAPTCHA, this is no longer possible to automate.  This is the reason the extension relies on
-a human login, after which the rest can be automated.
+To update later, use the **Novafos MitID** dashboard card, select a meter, and click **Sync with MitID**.
+The sign-in form is hidden during approval and import. Afterward, the form reappears with the same meter selected,
+the MitID user ID cleared, and the result displayed until you start another sync.
+Existing entries can switch login methods in **Configure**. Home Assistant administrators can start a MitID sync.
 
-Want to help the digital age for _your_ data? If you want to ensure free and opensource access to your data in your own home,
-please help KMD realise there is a need for this.  Sure the claim can be that you have free access to your data through the
-portal, and even through the Watts app only available on mobile devices.  These are all closed source solutions however,
-and eliminates homegrown solutions like Home Assistant to thrive.
+One approval imports available new data for all configured MitID meters at the selected utility that the account can
+access. KMD's access token lasts about an hour; the integration does not refresh it in the background or save it to
+disk, and discards it after the import. Historical statistics remain available between syncs. MitID user IDs, QR frames,
+and one-time codes are not saved by this integration. If the portal requires first-time registration, acceptance of
+terms, or interactive identity selection, complete those steps in a regular browser or use the manual-token fallback.
 
-If you use the integration please write to KMD Easy-energy, or call their contact number to ask for this.  You can even give
-an example of where this actually works by referring to eloverblik.dk where a personal access token can be generated and used
-by your own tools.
+### Sync directly from a dashboard
 
-Until KMD Easy-energy agrees to provide open access to your own data, the integration needs a little help now and then.
+In Home Assistant, open **Settings → Dashboards → Resources** (enable Advanced Mode in your profile if
+Resources is hidden). Add `/novafos_static/mitid.js` as a **JavaScript module** and reload the dashboard.
+You can then add **Novafos MitID** from the card picker or use a **Manual** card:
 
-There is a thread on the forum as well: https://community.home-assistant.io/t/hidden-recaptcha-on-novafos-smart-water-meter/559633
+```yaml
+type: custom:novafos-mitid-card
+title: Update water consumption
+```
 
-# Login methods
+The title is optional. In the card editor, select a **Meter** to show its name instead of a dropdown, or leave
+**Choose when syncing** selected to keep the dropdown. In YAML, use `config_entry_id` to set the Novafos meter's
+Home Assistant config-entry ID.
 
-**NOTE:** The extension currently only supports tokens retrieved from login using email and password. MitID login is not tested and reported not working at this time. (Thanks to bimmer1977 for reporting).
+The card shows the MitID user ID field, rotating QR code or one-time code, and
+sync status without leaving the dashboard. Enter your MitID user ID each time; do not put it in the dashboard YAML.
 
-## Method 1: Using Chrome add-on (medium advanced, has some requirements, recommended).
+Developers can find reuse instructions in the [MitID package README](custom_components/novafos/mitid/README.md).
 
-Install the Chrome extension from this Github repository: https://github.com/kpoppel/homeassistant-novafos-chrome-addon/releases.
-README file in that place for the details. The extension automates scraping the token and sending it to Home Assistant.
-Note you have to setup Home Assistant to be accessible through HTTPS.
+## Manual access token (fallback)
 
-## Method 2: Login on website and manually find and copy token to Home Assistant
+Choose **Manual access token** during setup or in **Configure**. Log in to Novafos in your browser and use the
+[Novafos token add-on for Chrome or Firefox](https://github.com/kpoppel/homeassistant-novafos-chrome-addon/releases)
+to send the token to Home Assistant. The add-on requires Home Assistant to be accessible over HTTPS.
 
-This method is 100% manual, but will ensure you get data into Home Assistant regardless.  Why would you do this then?
-Well I cannot say, but maybe doing this once per week or month is a good way to keep tabs on consumption or dripping
-faucets along with all your other precious data.
+### Copy the access token manually
 
 This is how the manual method works:
 

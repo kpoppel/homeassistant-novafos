@@ -1,0 +1,27 @@
+Paths below are relative to this NOTICE unless identified as upstream paths.
+
+DKAnord/fjernvarme-dk-ha (https://github.com/DKAnord/fjernvarme-dk-ha),
+commit 752f431a33eaa60198e869504ee4a7d12c7f4076:
+
+  - kmd_mitid_auth.py is adapted from upstream
+    custom_components/kmd_easy_energy/api/kmd_mitid_auth.py.
+  - mitid_browserclient/__init__.py is adapted from upstream
+    custom_components/kmd_easy_energy/mitid_browserclient/__init__.py.
+
+The upstream MIT license is reproduced in LICENSE.
+
+Hundter/MitID-BrowserClient (https://github.com/Hundter/MitID-BrowserClient),
+via the copies vendored by DKAnord/fjernvarme-dk-ha at the commit above:
+
+  - mitid_browserclient/BrowserClient.py is adapted from upstream
+    BrowserClient/BrowserClient.py.
+  - mitid_browserclient/CustomSRP.py is adapted from upstream
+    BrowserClient/CustomSRP.py.
+
+The upstream MIT license is reproduced in mitid_browserclient/LICENSE.
+
+The remaining source files in this directory (__init__.py, home_assistant.py,
+and mitid_ui.js) are original to homeassistant-novafos and are covered by the
+project's Apache License 2.0 in the repository root.
+
+This package is unofficial and is not endorsed by MitID, NemLog-in, or KMD.
