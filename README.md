@@ -93,6 +93,45 @@ sync status without leaving the dashboard. Enter your MitID user ID each time; d
 
 Developers can find reuse instructions in the [MitID package README](custom_components/novafos/mitid/README.md).
 
+### Issue #34: testing the NemLog-in profile chooser
+
+On the `mitid-profiles` test branch, enable only the profile diagnostic logger using **Developer tools → Actions**:
+
+```yaml
+action: logger.set_level
+data:
+  custom_components.novafos.mitid.profile_diagnostics: debug
+```
+
+Run one MitID approval from the card or setup. If NemLog-in asks which profile to use, the integration still stops
+with `portal_setup_required`; it does not select a profile or force KMD to show the chooser. In **Settings → System →
+Logs**, copy only the lines starting with `MitID profile diagnostics:` (or containing that marker). The report shows
+form and control shapes and fixed profile hints, not the raw page, field names or values.
+Set the logger back to `warning` when finished.
+
+To check what KMD returns **after** choosing a profile, use a separate normal browser sign-in:
+
+1. Before signing in, open the browser's developer tools, select **Network**, and turn on **Preserve log**. Approve
+   MitID and select the intended profile in the browser. Note whether you chose private, business or delegated;
+   do not record the name shown next to it.
+2. For SAML, look for the POST to `idpproxy.identity.kmd.dk` after the chooser and find `SAMLResponse` under
+   **Payload** (use the decoded form field, not URL-encoded source). For OIDC, look for the response to
+   `easy-energy-identity.kmd.dk/oidc/token` and find the `id_token` field under **Response**.
+3. In a local terminal at the root of a checkout of this test branch, run the relevant command. Paste **only** the
+   field value at the hidden prompt, not on the command line. The helper works offline; it does not verify tokens,
+   save values or send data. Clear your clipboard afterward.
+
+   ```console
+   python3 custom_components/novafos/mitid/profile_diagnostics.py saml
+   python3 custom_components/novafos/mitid/profile_diagnostics.py oidc
+   ```
+
+4. Share only the `MitID profile diagnostics:` output, which profile **type** you selected, and whether the browser
+   sign-in completed. If a field is unavailable, say so. `absent` means the corresponding CVR claim was not found;
+   it does not prove the profile was private. An encrypted assertion or token cannot be inspected by this helper.
+
+Do not share a HAR, full logs, screenshots, page source, cookies, raw SAML responses, tokens, or identity numbers.
+
 ## Manual access token (fallback)
 
 Choose **Manual access token** during setup or in **Configure**. Log in to Novafos in your browser and use the

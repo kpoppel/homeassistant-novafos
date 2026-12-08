@@ -23,7 +23,7 @@ import qrcode
 import qrcode.image.svg
 from bs4 import BeautifulSoup
 
-from . import ApprovalFailed, FailureReason
+from . import ApprovalFailed, FailureReason, profile_diagnostics
 from .mitid_browserclient.BrowserClient import BrowserClient
 
 _LOGGER = logging.getLogger(__name__)
@@ -593,13 +593,21 @@ class KMDMitIDAuthenticator:
             redact_url(r_comp.url)[:160],
         )
 
-        if "/loginoption" in r_comp.url:
-            raise ApprovalFailed(FailureReason.PORTAL_SETUP_REQUIRED)
-
         # Multi-hop <form> submission loop (NemLog-in -> idpproxy -> identity.kmd.dk -> easy-energy-identity)
         cur = r_comp
-        for hop in range(MAX_FORM_HOPS):
-            if self.session.redirect_handler.oidc_code:
+        diagnose_profiles = profile_diagnostics.LOGGER.isEnabledFor(logging.DEBUG)
+        for hop in range(MAX_FORM_HOPS + 1):
+            if profile_diagnostics.is_profile_picker(cur.url):
+                if diagnose_profiles:
+                    shape = profile_diagnostics.picker_shape(
+                        cur.url, BeautifulSoup(cur.text, "html.parser")
+                    )
+                    profile_diagnostics.LOGGER.debug(
+                        "MitID profile diagnostics: picker_seen=true shape=%s",
+                        json.dumps(shape),
+                    )
+                raise ApprovalFailed(FailureReason.PORTAL_SETUP_REQUIRED)
+            if hop == MAX_FORM_HOPS or self.session.redirect_handler.oidc_code:
                 break
             if self.session.redirect_handler.capture(cur.url):
                 break
@@ -618,6 +626,12 @@ class KMDMitIDAuthenticator:
                 raise oidc_code_missing_error(cur.url, cur.text)
             action_url = _form_action_url(form, cur.url)
             payload = _form_payload(form)
+            if diagnose_profiles and "SAMLResponse" in payload:
+                profile_diagnostics.LOGGER.debug(
+                    "MitID profile diagnostics: hop=%d saml_cvr=%s",
+                    hop + 1,
+                    profile_diagnostics.saml_cvr_status(payload["SAMLResponse"]),
+                )
             cur = self.session.post(action_url, data=payload, timeout=self.timeout)
             _LOGGER.debug(
                 "Post-MitID form hop %d -> %s (status=%s)",
@@ -645,6 +659,11 @@ class KMDMitIDAuthenticator:
         )
         tok_resp.raise_for_status()
         tok_data = tok_resp.json()
+        if diagnose_profiles:
+            profile_diagnostics.LOGGER.debug(
+                "MitID profile diagnostics: oidc_cvr=%s",
+                profile_diagnostics.oidc_cvr_status(tok_data.get("id_token")),
+            )
         access_token = tok_data.get("access_token")
         if not access_token:
             raise RuntimeError("No access_token in OIDC token response")

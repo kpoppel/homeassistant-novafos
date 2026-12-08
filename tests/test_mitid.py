@@ -1,6 +1,9 @@
 """MitID session and one-shot synchronization behavior."""
 
 import asyncio
+import base64
+import json
+import logging
 from datetime import timedelta
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock
@@ -24,10 +27,16 @@ from custom_components.novafos.mitid.kmd_mitid_auth import (
     _CaptureCodeRedirectHandler,
     _check_auth_url,
     KMDMitIDAuthenticator,
+    NEMLOGIN_URL,
     oidc_code_missing_error,
     portal_url,
 )
 from custom_components.novafos.mitid.mitid_browserclient import BrowserClient
+from custom_components.novafos.mitid.profile_diagnostics import (
+    LOGGER as PROFILE_LOGGER,
+    oidc_cvr_status,
+    saml_cvr_status,
+)
 from custom_components.novafos.mitid_login import (
     MITID_LOGIN,
     _sync_entries,
@@ -370,6 +379,147 @@ def test_provider_classifies_unknown_user_without_response_details():
         client.identify_as_user_and_get_available_authenticators("example")
     assert err.value.reason is FailureReason.USER_NOT_FOUND
     assert str(err.value) == FailureReason.USER_NOT_FOUND
+
+
+@pytest.mark.parametrize("behind_form", [False, True])
+def test_provider_describes_profile_picker_without_submitting_it(caplog, behind_form):
+    caplog.set_level(logging.DEBUG, logger=PROFILE_LOGGER.name)
+    auth = KMDMitIDAuthenticator()
+    auth.mitid_client = Mock()
+    auth.session = session = Mock()
+    session.redirect_handler.oidc_code = None
+    session.redirect_handler.capture.return_value = False
+    picker = Mock(
+        url="https://nemlog-in.mitid.dk/LoginOption?state=private-state",
+        status_code=200,
+        text="""
+          <form method="post" action="/LoginOption/Select?state=private-state">
+            <input type="hidden" name="__RequestVerificationToken" value="csrf-secret">
+            <label for="personal-id">Privat Example Name</label>
+            <input id="personal-id" type="radio" name="selection" value="personal-id">
+            <label><input type="radio" name="selection" value="company-id" checked>
+              Erhverv Example Organisation</label>
+          </form>
+        """,
+    )
+    session.post.side_effect = (
+        [
+            Mock(
+                url=NEMLOGIN_URL,
+                status_code=200,
+                text='<form method="post"><input type="hidden" name="relay"></form>',
+            ),
+            picker,
+        ]
+        if behind_form
+        else [picker]
+    )
+    with pytest.raises(ApprovalFailed) as err:
+        auth.finalize_and_exchange_token()
+    assert err.value.reason is FailureReason.PORTAL_SETUP_REQUIRED
+    assert session.post.call_count == (2 if behind_form else 1)
+    [message] = [
+        record.getMessage()
+        for record in caplog.records
+        if record.name == PROFILE_LOGGER.name
+    ]
+    assert "picker_seen=true" in message
+    assert json.loads(message.split("shape=", 1)[1]) == {
+        "forms": [
+            {
+                "method": "post",
+                "target": "picker",
+                "controls": [
+                    {"kind": "hidden", "field": 1, "antiforgery": True},
+                    {"kind": "radio", "field": 2, "hints": ["personal"]},
+                    {
+                        "kind": "radio",
+                        "field": 2,
+                        "hints": ["business"],
+                        "preselected": True,
+                    },
+                ],
+                "controls_truncated": False,
+            }
+        ],
+        "hinted_links": [],
+    }
+
+
+def _saml_response(body):
+    return base64.b64encode(
+        (
+            '<Response xmlns="urn:oasis:names:tc:SAML:2.0:protocol" '
+            'xmlns:saml="urn:oasis:names:tc:SAML:2.0:assertion">'
+            f"{body}</Response>"
+        ).encode()
+    ).decode()
+
+
+@pytest.mark.parametrize("diagnostics_enabled", [True, False])
+def test_provider_reports_only_claim_presence_and_preserves_token_exchange(
+    caplog, diagnostics_enabled
+):
+    caplog.set_level(
+        logging.DEBUG if diagnostics_enabled else logging.WARNING,
+        logger=PROFILE_LOGGER.name,
+    )
+    saml = _saml_response(
+        "<saml:Assertion><saml:AttributeStatement><saml:Attribute "
+        'Name="urn:dk:gov:saml:attribute:CvrNumberIdentifier">'
+        "<saml:AttributeValue>secret-cvr</saml:AttributeValue>"
+        "</saml:Attribute></saml:AttributeStatement></saml:Assertion>"
+    )
+    payload = base64.urlsafe_b64encode(b'{"cvr":"secret-cvr"}').decode().rstrip("=")
+    id_token = f"header.{payload}.signature"
+    auth = KMDMitIDAuthenticator()
+    auth.mitid_client = Mock()
+    auth.session = session = Mock()
+    session.redirect_handler.oidc_code = None
+    session.redirect_handler.capture.return_value = False
+    token_response = Mock()
+    token_response.json.return_value = {
+        "access_token": "access-secret",
+        "id_token": id_token,
+    }
+
+    def capture_post(url, **kwargs):
+        if session.post.call_count == 1:
+            return Mock(
+                url=NEMLOGIN_URL,
+                status_code=200,
+                text=f'<form><input type="hidden" name="SAMLResponse" value="{saml}"></form>',
+            )
+        if session.post.call_count == 2:
+            assert kwargs["data"] == {"SAMLResponse": saml}
+            session.redirect_handler.oidc_code = "temporary-code"
+            return Mock(url=url, status_code=200)
+        return token_response
+
+    session.post.side_effect = capture_post
+    assert auth.finalize_and_exchange_token() == "access-secret"
+    assert [
+        record.getMessage()
+        for record in caplog.records
+        if record.name == PROFILE_LOGGER.name
+    ] == (
+        [
+            "MitID profile diagnostics: hop=1 saml_cvr=present",
+            "MitID profile diagnostics: oidc_cvr=present",
+        ]
+        if diagnostics_enabled
+        else []
+    )
+
+
+def test_profile_claim_check_distinguishes_absent_encrypted_and_unreadable_data():
+    assert saml_cvr_status(_saml_response("<saml:Assertion/>")) == "absent"
+    assert saml_cvr_status(_saml_response("<saml:EncryptedAssertion/>")) == "encrypted"
+    with_doctype = base64.b64encode(b"<!DOCTYPE Response><Response/>").decode()
+    assert saml_cvr_status(with_doctype) == "invalid"
+    assert oidc_cvr_status("header.eyJzdWIiOiJ1c2VyIn0.signature") == "absent"
+    assert oidc_cvr_status("header.key.iv.ciphertext.tag") == "encrypted"
+    assert oidc_cvr_status("header.not+a+json+payload.signature") == "invalid"
 
 
 @pytest.mark.parametrize("sync_fails", [False, True])
