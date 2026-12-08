@@ -149,6 +149,22 @@ like `TOTAL` type sensors (statistics-only) to have `min`, `max` or `mean`. The 
 arithmetic min/mean/max and change without changing the Energy dashboard's sensor history.
 The main sensor also exposes a `year_total` attribute when yearly data is available.
 
+### Optional estimated water meter
+
+Enable the disabled-by-default **Estimated water meter** entity under **Settings > Devices & services > Entities**.
+It shows a cumulative total in m³, updated hourly from the confirmed hourly water history. With at least
+168 valid hourly readings in the 28 days ending at the latest confirmed reading, it uses average consumption
+for the corresponding local hour of day to fill the gap, up to 72 hours after the last confirmed reading.
+With less history it uses the confirmed total; with no confirmed history it starts as unknown.
+If new data lowers the estimate, the sensor holds its previous value until confirmed consumption catches up,
+including across normal Home Assistant restarts. Check **Confirmed through**, **Estimated volume**, and
+**Holding for confirmed total** in the entity attributes to see how much of the total is unconfirmed.
+
+To try fixed-price water costs, select this entity as the water source in the Energy dashboard **instead of**
+the historical water statistics, not in addition to them. Home Assistant calculates costs when the estimate
+changes; it does not backfill those costs at the time water was actually used. The estimated series starts
+when enabled and does not replace or modify the original hourly history.
+
 Replace dashboard references to `sensor.novafos_water_statistics_{day|week|month|year}` with the main hourly sensor
 or external statistic for your meter. Select `change` and the desired day, week, month or year period to show consumption.
 Remove unused grouped sensor entities through **Settings > Devices & services > Entities**. Their recorded history
