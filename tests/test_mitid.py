@@ -150,6 +150,7 @@ async def test_another_integration_can_register_and_sync_alongside_novafos(
 
 
 async def test_inline_qr_requires_signed_admin_access_and_expires_with_challenge(
+    async_setup_recorder_instance,
     hass,
     hass_client_no_auth,
     hass_client,
@@ -158,12 +159,8 @@ async def test_inline_qr_requires_signed_admin_access_and_expires_with_challenge
     enable_custom_integrations,
     mocker,
 ):
-    assert await async_setup_component(hass, "websocket_api", {})
-    mocker.patch(
-        "custom_components.novafos.config_flow.async_setup_component",
-        return_value=True,
-    )
-    await async_register_mitid(hass)
+    await async_setup_recorder_instance(hass)
+    assert await async_setup_component(hass, DOMAIN, {})
     hass.http.register_view(ConfigManagerFlowIndexView(hass.config_entries.flow))
     hass.http.register_view(ConfigManagerFlowResourceView(hass.config_entries.flow))
     start_qr = asyncio.Event()

@@ -5,12 +5,12 @@
     "@kpoppel"
   ],
   "config_flow": true,
-  "dependencies": ["http", "websocket_api"],
+  "dependencies": ["http", "recorder", "websocket_api"],
   "documentation": "https://github.com/kpoppel/homeassistant-novafos",
   "homekit": {},
   "iot_class": "cloud_polling",
   "issue_tracker": "https://github.com/kpoppel/homeassistant-novafos/issues",
-  "requirements": ["beautifulsoup4==4.14.3", "pycryptodome==3.23.0", "qrcode==8.2"],
+  "requirements": ["beautifulsoup4>=4.13.3", "pycryptodome==3.23.0", "qrcode==8.2"],
   "ssdp": [],
   "version": "5.3.0",
   "zeroconf": []
