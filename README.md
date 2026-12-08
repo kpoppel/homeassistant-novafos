@@ -44,6 +44,7 @@ To update a manual access token for one instance, open its **Configure** dialog.
 `novafos.update_token`. If your instances use separate logins, supply `config_entry_id` to target the intended instance.
 
 Use **Configure** to enable or disable external statistics. The main hourly `sensor.*` history is always recorded.
+Enabling external statistics backfills from that history without a new MitID approval.
 
 ---
 # Login methods
@@ -53,7 +54,8 @@ Use **Configure** to enable or disable external statistics. The main hourly `sen
 
 1. Select **MitID** during setup, then choose the municipality for your Novafos bill. Home Assistant uses the
    corresponding Min Forsyning login URL. If your municipality is missing or uses a different portal, choose
-   **Enter a login URL manually** and copy your login URL from the [Novafos billing page](https://novafos.dk/selvbetjening/regninger).
+   **Enter a login URL manually** and copy your Min Forsyning 2 login URL from the [Novafos billing page](https://novafos.dk/selvbetjening/regninger).
+   Other portal types require the manual access-token method.
 2. Enter your MitID user ID and unlock the MitID app. Scan the rotating QR code shown in the setup dialog,
    or use the one-time code if that option is enabled in your MitID app.
 3. After approval, setup continues automatically so you can select the address and meter.
@@ -62,6 +64,7 @@ To update later, use the **Novafos MitID** dashboard card, select a meter, and c
 The sign-in form is hidden during approval and import. Afterward, the form reappears with the same meter selected,
 the MitID user ID cleared, and the result displayed until you start another sync.
 Existing entries can switch login methods in **Configure**. Home Assistant administrators can start a MitID sync.
+If you cancel an approval, wait for cancellation to finish before starting a new one.
 
 One approval imports available new data for all configured MitID meters at the selected utility that the account can
 access. KMD's access token lasts about an hour; the integration does not refresh it in the background or save it to

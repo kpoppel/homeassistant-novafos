@@ -4,8 +4,6 @@ from __future__ import annotations
 
 import logging
 from pathlib import Path
-import re
-from urllib.parse import parse_qs, urlsplit
 
 from homeassistant.components.http import StaticPathConfig
 from homeassistant.config_entries import ConfigEntry
@@ -18,27 +16,7 @@ from .mitid.kmd_mitid_auth import KMDMitIDAuthenticator
 from .pynovafos.novafos import Novafos
 
 _LOGGER = logging.getLogger(__name__)
-PANEL = "novafos-mitid"
-_HOST = "minforsyning-2.kmd.dk"
-
-
-def portal_url(value: str) -> str:
-    """Validate and canonicalize the public Min Forsyning tenant URL."""
-    parsed = urlsplit(value.strip())
-    query = parse_qs(parsed.query, keep_blank_values=True)
-    plant = query.get("plant", [])
-    utility = query.get("utility", ["0"])
-    if (
-        parsed.scheme != "https"
-        or parsed.netloc != _HOST
-        or parsed.path not in ("", "/")
-        or len(plant) != 1
-        or len(utility) != 1
-        or not re.fullmatch(r"[0-9]{1,4}", plant[0])
-        or not re.fullmatch(r"[0-9]{1,3}", utility[0])
-    ):
-        raise ValueError("Expected a Min Forsyning 2 URL with plant and utility")
-    return f"https://{_HOST}/?plant={int(plant[0])}&utility={int(utility[0])}"
+MITID_LOGIN = "novafos-mitid"
 
 
 def _start_auth(portal: str, username: str) -> KMDMitIDAuthenticator:
@@ -59,23 +37,32 @@ def _mitid_entries(hass: HomeAssistant) -> dict[str, ConfigEntry]:
 async def _sync_entries(
     hass: HomeAssistant, entry_id: str, portal: str, token: str
 ) -> None:
-    entries = _mitid_entries(hass)
-    if entry_id not in entries or entries[entry_id].options.get(PORTAL) != portal:
-        raise HomeAssistantError(
-            "The selected Novafos entry is no longer configured for this login"
-        )
+    def selected_entry() -> ConfigEntry:
+        entry = _mitid_entries(hass).get(entry_id)
+        if entry is None or entry.options.get(PORTAL) != portal:
+            raise HomeAssistantError(
+                "The selected Novafos entry is no longer configured for this login"
+            )
+        return entry
+
+    selected_entry()
     api = Novafos(timezone=hass.config.time_zone)
     try:
         customers = await hass.async_add_executor_job(api.get_customers, token)
     finally:
         api.clear_access_token()
     customer_ids = {str(customer["Id"]) for customer in customers}
-    if entries[entry_id].data.get("customer_id") not in customer_ids:
+    if selected_entry().data.get("customer_id") not in customer_ids:
         raise HomeAssistantError("The MitID login cannot access the selected meter")
+
+    await hass.data[DOMAIN][entry_id]["coordinator"].async_sync_with_token(token)
     failures = 0
-    for candidate_id, entry in entries.items():
+    for candidate_id, entry in _mitid_entries(hass).items():
+        if candidate_id == entry_id:
+            continue
         if (
-            entry.options.get(PORTAL) != portal
+            entry.options.get(METHOD) != MITID
+            or entry.options.get(PORTAL) != portal
             or entry.data.get("customer_id") not in customer_ids
         ):
             continue
@@ -121,7 +108,7 @@ async def async_register_mitid(hass: HomeAssistant) -> None:
     url = f"/{DOMAIN}_static/mitid.js"
     await hass.http.async_register_static_paths(
         [
-            StaticPathConfig(url, str(root / "mitid_panel.js"), False),
+            StaticPathConfig(url, str(root / "mitid_card.js"), False),
             StaticPathConfig(
                 f"/{DOMAIN}_static/mitid-ui.js",
                 str(root / "mitid" / "mitid_ui.js"),
@@ -130,5 +117,5 @@ async def async_register_mitid(hass: HomeAssistant) -> None:
         ]
     )
     login = create_mitid_login(hass)
-    await login.async_register(PANEL, url)
-    hass.data[PANEL] = login
+    login.async_register()
+    hass.data[MITID_LOGIN] = login

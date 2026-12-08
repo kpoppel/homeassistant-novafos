@@ -22,8 +22,10 @@ from homeassistant.helpers.selector import SelectSelector, SelectSelectorConfig
 from homeassistant.setup import async_setup_component
 
 from .const import DEFAULT_NAME, MANUAL, METHOD, MITID, PORTAL
+from .mitid import FailureReason
 from .mitid.home_assistant import MitIDLogin
-from .mitid_login import PANEL, portal_url
+from .mitid.kmd_mitid_auth import portal_url
+from .mitid_login import MITID_LOGIN
 from .pynovafos.novafos import HTTPFailed, LoginFailed, Novafos
 
 import logging
@@ -70,7 +72,7 @@ class ConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
 
     @property
     def _mitid_login(self) -> MitIDLogin:
-        return self.hass.data[PANEL]
+        return self.hass.data[MITID_LOGIN]
 
     async def async_step_user(
         self, user_input: dict[str, Any] | None = None
@@ -182,11 +184,12 @@ class ConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
                 return await self.async_step_address()
         else:
             session = self._mitid_login.sessions.get(self._mitid_session)
-            error = (
-                "mitid_failed"
-                if session is not None and session.snapshot["status"] == "error"
-                else "mitid_retry"
-            )
+            error = "mitid_retry"
+            if session is not None and session.snapshot["status"] == "error":
+                error = {
+                    FailureReason.USER_NOT_FOUND: "mitid_user_not_found",
+                    FailureReason.PORTAL_SETUP_REQUIRED: "mitid_portal_setup_required",
+                }.get(session.snapshot.get("reason"), "mitid_failed")
         self._mitid_login.cancel(self._mitid_session)
         self._mitid_session = None
         return await self.async_step_mitid_start(error=error)

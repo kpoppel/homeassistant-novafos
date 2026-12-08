@@ -1,4 +1,4 @@
-"""Pure-Python MitID + OIDC PKCE authenticator for KMD Easy Energy (no Chromium required)."""
+"""MitID app authentication for KMD Min Forsyning 2."""
 
 from __future__ import annotations
 
@@ -23,6 +23,7 @@ import qrcode
 import qrcode.image.svg
 from bs4 import BeautifulSoup
 
+from . import ApprovalFailed, FailureReason
 from .mitid_browserclient.BrowserClient import BrowserClient
 
 _LOGGER = logging.getLogger(__name__)
@@ -35,228 +36,46 @@ def redact_url(url: str) -> str:
 
 
 IDENTITY_BASE = "https://easy-energy-identity.kmd.dk"
-PLUGIN_API_BASE = "https://easy-energy-plugin-api.kmd.dk"
 NEMLOGIN_URL = "https://nemlog-in.mitid.dk/login/mitid"
-DEFAULT_KREDSLOB = {
-    "client_id": "48A281C0-95CB-48EE-A018-3F7941E6D46A",
-    "redirect_uri": "https://minvarme.kredslob.dk/min-varme",
-    "post_logout_uri": "https://minvarme.kredslob.dk",
-    "utility_code": "0455000",
-    "login_type": "plugin",
-}
-
 # Shared Min Forsyning 2 (minforsyning-2.kmd.dk) OIDC client, published in the
 # public SPA bundle. Tenants are selected with utility=PPPPUUU (plant+utility).
-DEFAULT_MINFORSYNING2 = {
-    "client_id": "1DA5CFAF-F67F-4DA1-A1A6-513A7768F994",
-    "redirect_uri": "https://minforsyning-2.kmd.dk/login",
-    "post_logout_uri": "https://minforsyning-2.kmd.dk/login",
-    "login_type": "mf",
-}
+_PORTAL_HOST = "minforsyning-2.kmd.dk"
+_CLIENT_ID = "1DA5CFAF-F67F-4DA1-A1A6-513A7768F994"
+_REDIRECT_URI = f"https://{_PORTAL_HOST}/login"
 
-MAX_DISCOVERY_FETCHES = 6
 MAX_FORM_HOPS = 8
 
-_PLUGIN_JS_RE = re.compile(
-    r"https://easy-energy-plugin-settings\.kmd\.dk/plugin/js/([0-9a-fA-F-]+)",
-    re.I,
-)
-_IDENTITY_URL_RE = re.compile(
-    r"https://easy-energy-identity\.kmd\.dk[^\s<>]+",
-    re.I,
-)
-_MF2_URL_RE = re.compile(
-    r"https://minforsyning-2\.kmd\.dk[^\s<>]+",
-    re.I,
-)
-_EMAIL_RE = re.compile(r"\b[\w.+-]+@[\w.-]+\.[A-Za-z]{2,}\b")
-_TOKENISH_RE = re.compile(r"\b[A-Za-z0-9_\-]{28,}\b")
-_CPR_RE = re.compile(r"\b\d{6}-?\d{4}\b")
 _INTERACTIVE_TEXT_RE = re.compile(
     r"opret\s+(bruger|konto)|registrer|register|vilk[aå]r|terms of (use|service)|"
     r"associate your|confirm your (account|email)|accepter vilk[aå]r|"
-    r"create (a new )?account|første gang",
-    re.I,
-)
-_DISCOVERY_PATH_RE = re.compile(
-    r"minforsyning|min-forsyning|selvbetjening|min-varme|minvarme|min-side|minside|login",
+    r"create (an? |a new )?account|første gang",
     re.I,
 )
 
-MSG_PORTAL_FIRST = (
-    "MitID lykkedes, men værkets portal kræver, at du logger ind én gang "
-    "i en almindelig browser først og accepterer vilkår. Prøv derefter igen her."
-)
-MSG_OIDC_GENERIC = (
-    "MitID lykkedes, men login hos værket stoppede før adgangskoden blev givet. "
-    "Se HA-loggen (kmd_easy_energy) for detaljer."
-)
-MSG_DISCOVERY_FAILED = (
-    "Kunne ikke finde login-oplysningerne for denne portal. "
-    "Tjek at du har valgt det rigtige værk, og send gerne en fejlrapport (uden MitID-id)."
-)
-MSG_MITID_USER_NOT_FOUND = (
-    "MitID Bruger-ID blev ikke fundet — tjek at du har indtastet dit MitID bruger-ID "
-    "(ikke e-mail eller CPR)."
-)
-MSG_MITID_PARALLEL_SESSION = (
-    "Der kører allerede et andet MitID-login — luk evt. værkets selvbetjening i "
-    "browseren og prøv igen."
-)
 
-
-def _decode_href(url: str) -> str:
-    """Unescape HTML entities in a crawled href or raw URL."""
-    return html_mod.unescape(str(url).replace("&#038;", "&")).strip()
-
-
-def _parse_oidc_from_js(text: str) -> dict[str, str] | None:
-    """Extract OIDCClientId / redirect URIs from plugin JS or the MF2 SPA bundle."""
-    cid = re.search(r'OIDCClientId:"([^"]+)"', text)
-    red = re.search(r'OIDCRedirectUri:"([^"]+)"', text)
-    post = re.search(r'OIDCPostLogoutRedirectUri:"([^"]+)"', text)
-    if not (cid and red):
-        return None
-    return {
-        "client_id": cid.group(1),
-        "redirect_uri": red.group(1),
-        "post_logout_uri": post.group(1) if post else red.group(1),
-    }
-
-
-def _parse_mf2_utility_code(url: str) -> str | None:
-    """Build KMD utility_code PPPPUUU from a minforsyning-2.kmd.dk URL."""
-    qs = parse_qs(urlparse(_decode_href(url)).query)
-    if "plant" not in qs or not qs["plant"][0]:
-        return None
-    plant = str(qs["plant"][0]).zfill(4)
-    util = str((qs.get("utility") or ["0"])[0]).zfill(3)
-    return f"{plant}{util}"
-
-
-def _parse_oidc_from_url(url: str) -> dict[str, str] | None:
-    """Parse client_id / redirect_uri / utility / login_type from an identity or authorize URL."""
-    raw = _decode_href(url)
-    parsed = urlparse(raw)
-    qs = parse_qs(parsed.query)
-    for key in ("ReturnUrl", "returnUrl", "returnurl"):
-        if key not in qs:
-            continue
-        inner = qs[key][0]
-        if inner.startswith("/"):
-            inner = f"{IDENTITY_BASE}{inner}"
-        inner_qs = parse_qs(urlparse(inner).query)
-        if "client_id" in inner_qs:
-            qs = inner_qs
-            break
-    if "client_id" not in qs:
-        return None
-    redirect = (qs.get("redirect_uri") or [""])[0]
-    if not redirect:
-        return None
-    login_type = (qs.get("login_type") or [""])[0]
-    if not login_type:
-        login_type = "mf" if "minforsyning-2.kmd.dk" in redirect else "plugin"
-    post = (qs.get("post_logout_redirect_uri") or [redirect])[0]
-    utility = (qs.get("utility") or [""])[0]
-    cfg = {
-        "client_id": qs["client_id"][0],
-        "redirect_uri": redirect,
-        "post_logout_uri": post,
-        "login_type": login_type,
-    }
-    if utility:
-        cfg["utility_code"] = utility
-    mf2_util = _parse_mf2_utility_code(raw)
-    if mf2_util and "utility_code" not in cfg:
-        cfg["utility_code"] = mf2_util
-    return cfg
-
-
-def _urls_in_html(html: str) -> list[str]:
-    """Collect href/src and raw KMD portal URLs from a page."""
-    found: list[str] = []
-    seen: set[str] = set()
-    for match in re.finditer(r"""(?:href|src)=["']([^"']+)["']""", html, re.I):
-        url = _decode_href(match.group(1))
-        if url and url not in seen:
-            seen.add(url)
-            found.append(url)
-    for rex in (_PLUGIN_JS_RE, _IDENTITY_URL_RE, _MF2_URL_RE):
-        for match in rex.finditer(html):
-            url = _decode_href(match.group(0))
-            if url and url not in seen:
-                seen.add(url)
-                found.append(url)
-    return found
-
-
-def _is_discovery_follow_url(base_url: str, candidate: str) -> bool:
-    """Whether a link from a portal page is worth fetching for OIDC discovery."""
-    url = urljoin(base_url, candidate)
-    if any(ch.isspace() or ord(ch) < 32 for ch in url):
-        return False
-    parsed = urlparse(url)
-    if parsed.scheme not in ("http", "https"):
-        return False
-    host = (parsed.hostname or "").lower()
-    path = parsed.path or ""
-    if host == "minforsyning-2.kmd.dk":
-        return True
-    if host == "easy-energy-plugin-settings.kmd.dk" and "/plugin/js/" in path:
-        return True
-    if host == "easy-energy-identity.kmd.dk" and (
-        "client_id=" in url.lower() or "/oidc/authorize" in url.lower()
+def _portal_tenant(value: str) -> tuple[int, int]:
+    parsed = urlparse(value.strip())
+    query = parse_qs(parsed.query, keep_blank_values=True)
+    plant = query.get("plant", [])
+    utility = query.get("utility", ["0"])
+    if (
+        parsed.scheme != "https"
+        or parsed.netloc != _PORTAL_HOST
+        or parsed.path not in ("", "/")
+        or parsed.params
+        or len(plant) != 1
+        or len(utility) != 1
+        or not re.fullmatch(r"[0-9]{1,4}", plant[0])
+        or not re.fullmatch(r"[0-9]{1,3}", utility[0])
     ):
-        return True
-    base_host = (urlparse(base_url).hostname or "").lower()
-    if host == base_host and _DISCOVERY_PATH_RE.search(path):
-        return True
-    return False
+        raise ValueError("Expected a Min Forsyning 2 URL with plant and utility")
+    return int(plant[0]), int(utility[0])
 
 
-def _sanitize_feedback(text: str, limit: int = 180) -> str:
-    """Collapse whitespace and strip emails, CPR-like numbers and token-ish strings."""
-    cleaned = _EMAIL_RE.sub("[email]", text)
-    cleaned = _CPR_RE.sub("[id]", cleaned)
-    cleaned = _TOKENISH_RE.sub("[redacted]", cleaned)
-    cleaned = re.sub(r"\s+", " ", cleaned).strip()
-    if len(cleaned) > limit:
-        cleaned = cleaned[: limit - 1].rstrip() + "…"
-    return cleaned
-
-
-def _extract_page_feedback(html: str, url: str) -> str:
-    """Best-effort, PII-free heading or error text from a KMD identity page."""
-    bits: list[str] = []
-    qs = parse_qs(urlparse(url).query)
-    for key in (
-        "error",
-        "error_description",
-        "remoteError",
-        "RemoteError",
-        "ErrorMessage",
-    ):
-        if key in qs and qs[key][0].strip():
-            bits.append(qs[key][0].strip())
-    soup = BeautifulSoup(html or "", "html.parser")
-    for tag in soup(["script", "style"]):
-        tag.decompose()
-    for sel in (
-        "title",
-        "h1",
-        "h2",
-        ".validation-summary-errors",
-        ".text-danger",
-        ".alert",
-        "#ErrorMessage",
-    ):
-        el = soup.select_one(sel)
-        if el:
-            txt = " ".join(el.stripped_strings)
-            if txt and txt not in bits:
-                bits.append(txt)
-    return _sanitize_feedback(" — ".join(bits)) if bits else ""
+def portal_url(value: str) -> str:
+    """Validate and canonicalize the public Min Forsyning 2 tenant URL."""
+    plant, utility = _portal_tenant(value)
+    return f"https://{_PORTAL_HOST}/?plant={plant}&utility={utility}"
 
 
 def _form_action_url(form: Any, current_url: str) -> str:
@@ -353,37 +172,23 @@ def _is_interactive_account_page(url: str, form: Any, html: str) -> bool:
     return False
 
 
-def oidc_code_missing_error(url: str, html: str) -> RuntimeError:
-    """User-facing Danish error when the OIDC code never appears after MitID."""
+def oidc_code_missing_error(url: str, html: str) -> ApprovalFailed:
+    """Classify failed callbacks without returning provider text."""
     path = urlparse(url).path.lower()
-    feedback = _extract_page_feedback(html, url)
     soup = BeautifulSoup(html or "", "html.parser")
     form = soup.find("form")
+    reason = FailureReason.APPROVAL_FAILED
     if form and (
         _is_interactive_account_page(url, form, html)
         or ("externallogin" in path and _is_external_provider_form(form))
         or ("externallogin" in path and not _is_auto_post_form(form))
     ):
-        msg = MSG_PORTAL_FIRST
-    else:
-        msg = MSG_OIDC_GENERIC
-        if feedback:
-            msg = f"{MSG_OIDC_GENERIC} ({feedback})"
+        reason = FailureReason.PORTAL_SETUP_REQUIRED
     _LOGGER.error(
         "OIDC authorization code not returned (last url=%s)",
         redact_url(url)[:300],
     )
-    return RuntimeError(msg)
-
-
-def discovery_failed_error(
-    portal_url: str, err: Exception | None = None
-) -> RuntimeError:
-    """User-facing Danish error when OIDC client settings cannot be discovered."""
-    _LOGGER.error(
-        "OIDC discovery failed for %s (%s)", redact_url(portal_url), type(err).__name__
-    )
-    return RuntimeError(MSG_DISCOVERY_FAILED)
+    return ApprovalFailed(reason)
 
 
 def _qr_to_svg(qr_obj: qrcode.QRCode) -> str:
@@ -622,7 +427,7 @@ class UrllibSession:
 
 
 class KMDMitIDAuthenticator:
-    """Pure-Python OIDC PKCE + NemLog-in + MitID SRP client for KMD Easy Energy."""
+    """Sign in to Min Forsyning 2 through NemLog-in and the MitID app."""
 
     def __init__(self, timeout: int = 25) -> None:
         self.timeout = timeout
@@ -630,134 +435,12 @@ class KMDMitIDAuthenticator:
         self.mitid_client: BrowserClient | None = None
         self._verification_token: str = ""
         self._code_verifier: str = ""
-        self._client_id: str = DEFAULT_KREDSLOB["client_id"]
-        self._redirect_uri: str = DEFAULT_KREDSLOB["redirect_uri"]
-
-    def _discover_oidc_config(self, portal_url: str) -> dict[str, str]:
-        """Resolve OIDC client settings for a utility portal.
-
-        Kredsløb (and Galten, which shares minvarme.kredslob.dk) use the
-        Easy Energy *plugin* client. Many other KMD utilities — including
-        Energi Ikast — use Min Forsyning 2 (minforsyning-2.kmd.dk) with a
-        different client_id, redirect_uri and login_type=mf. Falling back
-        to Kredsløb's client silently makes MitID succeed and then fail on
-        /Identity/Account/ExternalLogin, so discovery failure is an error.
-        """
-        if "minvarme.kredslob.dk" in portal_url:
-            return dict(DEFAULT_KREDSLOB)
-        parsed_host = (urlparse(portal_url).hostname or "").lower()
-        if parsed_host == "minforsyning-2.kmd.dk":
-            mf2_code = _parse_mf2_utility_code(portal_url)
-            if mf2_code:
-                cfg = dict(DEFAULT_MINFORSYNING2)
-                cfg["utility_code"] = mf2_code
-                return cfg
-        try:
-            return self._discover_oidc_config_uncached(portal_url)
-        except RuntimeError:
-            raise
-        except Exception as err:  # noqa: BLE001
-            raise discovery_failed_error(portal_url, err) from err
-
-    def _discover_oidc_config_uncached(self, portal_url: str) -> dict[str, str]:
-        """Breadth-first crawl (max MAX_DISCOVERY_FETCHES public GETs) for OIDC settings.
-
-        Order of evidence:
-        1. A direct easy-energy-identity link with client_id/redirect_uri/utility.
-        2. An Easy Energy plugin JS (plugin client + settings API for plant/utility).
-        3. A minforsyning-2.kmd.dk?plant=… link -> shared Min Forsyning 2 client.
-        """
-        queue: list[str] = [portal_url]
-        seen: set[str] = set()
-        mf2_utility: str | None = None
-        plugin_js_url: str | None = None
-        fetches = 0
-
-        while queue and fetches < MAX_DISCOVERY_FETCHES:
-            url = queue.pop(0)
-            if url in seen:
-                continue
-            seen.add(url)
-            resp = self.session.get(url, timeout=self.timeout)
-            fetches += 1
-            base = getattr(resp, "url", None) or url
-            seen.add(base)
-            html_txt = getattr(resp, "text", "") or ""
-
-            # A redirect straight onto an MF2 tenant URL (e.g. minforsyning.beof.dk).
-            mf2_utility = mf2_utility or _parse_mf2_utility_code(base)
-
-            for found in _urls_in_html(html_txt):
-                abs_url = urljoin(base, found)
-                direct = _parse_oidc_from_url(abs_url)
-                if direct and direct.get("utility_code"):
-                    return direct
-                mf2_utility = mf2_utility or _parse_mf2_utility_code(abs_url)
-                m_js = _PLUGIN_JS_RE.search(abs_url)
-                if m_js and not plugin_js_url:
-                    plugin_js_url = m_js.group(0)
-                host = (urlparse(abs_url).hostname or "").lower()
-                # Never GET identity authorize/login URLs (that starts a login)
-                # or the MF2 SPA / plugin JS — those are parsed from the URL or fetched later.
-                if (
-                    abs_url not in seen
-                    and abs_url not in queue
-                    and host
-                    not in {
-                        "minforsyning-2.kmd.dk",
-                        "easy-energy-identity.kmd.dk",
-                        "easy-energy-plugin-settings.kmd.dk",
-                        "easy-energy-plugin-api.kmd.dk",
-                    }
-                    and _is_discovery_follow_url(portal_url, abs_url)
-                ):
-                    queue.append(abs_url)
-            if plugin_js_url or mf2_utility:
-                break
-
-        if plugin_js_url:
-            parsed = _parse_oidc_from_js(
-                self.session.get(plugin_js_url, timeout=self.timeout).text
-            )
-            if parsed:
-                cid = parsed["client_id"]
-                s_resp = self.session.get(
-                    f"{PLUGIN_API_BASE}/api/settings/plugins/client/{cid}",
-                    timeout=self.timeout,
-                ).json()
-                plant = str(s_resp["PlantNumber"]).zfill(4)
-                util = str(s_resp["UtilityNumber"]).zfill(3)
-                return {
-                    "client_id": cid,
-                    "redirect_uri": parsed["redirect_uri"],
-                    "post_logout_uri": parsed["post_logout_uri"],
-                    "utility_code": f"{plant}{util}",
-                    "login_type": "plugin",
-                }
-
-        if mf2_utility:
-            cfg = dict(DEFAULT_MINFORSYNING2)
-            cfg["utility_code"] = mf2_utility
-            _LOGGER.info(
-                "OIDC discovery: Min Forsyning 2 utility=%s (shared MF2 client)",
-                mf2_utility,
-            )
-            return cfg
-
-        raise discovery_failed_error(portal_url)
 
     def start_session(self, portal_url: str, mitid_username: str) -> None:
         """Start OIDC PKCE + NemLog-in + MitID APP session (blocking, run in executor)."""
-        cfg = self._discover_oidc_config(portal_url)
-        self._client_id = cfg["client_id"]
-        self._redirect_uri = cfg["redirect_uri"]
-        _LOGGER.info(
-            "OIDC start: portal=%s client_id=%s login_type=%s utility=%s",
-            portal_url,
-            self._client_id,
-            cfg.get("login_type") or "plugin",
-            cfg.get("utility_code"),
-        )
+        plant, utility = _portal_tenant(portal_url)
+        utility_code = f"{plant:04d}{utility:03d}"
+        _LOGGER.info("Starting Min Forsyning 2 OIDC for utility %s", utility_code)
 
         self._code_verifier = (
             base64.urlsafe_b64encode(secrets.token_bytes(32)).decode().rstrip("=")
@@ -770,27 +453,27 @@ class KMDMitIDAuthenticator:
             .rstrip("=")
         )
         state = secrets.token_hex(16)
-        self.session.redirect_handler.callback_url = self._redirect_uri
+        self.session.redirect_handler.callback_url = _REDIRECT_URI
         self.session.redirect_handler.state = state
         params = {
-            "client_id": self._client_id,
-            "redirect_uri": self._redirect_uri,
+            "client_id": _CLIENT_ID,
+            "redirect_uri": _REDIRECT_URI,
             "response_type": "code",
             "scope": "openid profile pluginapi_int",
             "nonce": secrets.token_hex(16),
             "state": state,
             "code_challenge": challenge,
             "code_challenge_method": "S256",
-            "utility": cfg["utility_code"],
-            "login_type": cfg.get("login_type") or "plugin",
-            "post_logout_redirect_uri": cfg["post_logout_uri"],
+            "utility": utility_code,
+            "login_type": "mf",
+            "post_logout_redirect_uri": _REDIRECT_URI,
             "app": str(uuid.uuid4()),
         }
         r1 = self.session.get(
             f"{IDENTITY_BASE}/oidc/authorize", params=params, timeout=self.timeout
         )
         r1.raise_for_status()
-        # Min Forsyning 2 may already redirect to NemLog-in; Kredsløb shows ExternalLogin first.
+        # Some tenants redirect to NemLog-in without an intermediate provider form.
         if urlparse(r1.url).hostname == "nemlog-in.mitid.dk":
             r2 = r1
         else:
@@ -847,27 +530,14 @@ class KMDMitIDAuthenticator:
         auth_session_id = aux["parameters"]["authenticationSessionId"]
 
         self.mitid_client = BrowserClient(client_hash, auth_session_id, self.session)
-        try:
-            authenticators = (
-                self.mitid_client.identify_as_user_and_get_available_authenticators(
-                    mitid_username.strip()
-                )
+        authenticators = (
+            self.mitid_client.identify_as_user_and_get_available_authenticators(
+                mitid_username.strip()
             )
-            if "APP" not in authenticators:
-                raise RuntimeError(
-                    f"MitID APP authenticator not available for user ({authenticators})"
-                )
-            self.mitid_client.start_app_authentication()
-        except Exception as err:
-            err_text = str(err)
-            if "control.identity_not_found" in err_text:
-                raise RuntimeError(MSG_MITID_USER_NOT_FOUND) from err
-            if (
-                "parallel_sessions_detected" in err_text
-                or "Parallel app sessions detected" in err_text
-            ):
-                raise RuntimeError(MSG_MITID_PARALLEL_SESSION) from err
-            raise
+        )
+        if "APP" not in authenticators:
+            raise ApprovalFailed
+        self.mitid_client.start_app_authentication()
 
     def poll_once(self) -> dict[str, Any]:
         """Poll MitID APP status once (blocking, run in executor)."""
@@ -889,7 +559,6 @@ class KMDMitIDAuthenticator:
                 # independent of how long MitID's long-poll takes to answer.
                 frames = [_qr_to_svg(qr) for qr in qrs]
                 res["qr_frames"] = frames
-                res["qr_svg"] = frames[0]
         return res
 
     def finalize_and_exchange_token(self) -> str:
@@ -925,7 +594,7 @@ class KMDMitIDAuthenticator:
         )
 
         if "/loginoption" in r_comp.url:
-            raise RuntimeError("NemLog-in requires interactive identity selection")
+            raise ApprovalFailed(FailureReason.PORTAL_SETUP_REQUIRED)
 
         # Multi-hop <form> submission loop (NemLog-in -> idpproxy -> identity.kmd.dk -> easy-energy-identity)
         cur = r_comp
@@ -941,8 +610,6 @@ class KMDMitIDAuthenticator:
             if _is_interactive_account_page(cur.url, form, cur.text):
                 raise oidc_code_missing_error(cur.url, cur.text)
             # Do not restart login by re-posting the ExternalLogin provider form.
-            if _is_external_provider_form(form) and not _is_auto_post_form(form):
-                raise oidc_code_missing_error(cur.url, cur.text)
             if _is_external_provider_form(form) and "SAMLResponse" not in _form_payload(
                 form
             ):
@@ -969,10 +636,10 @@ class KMDMitIDAuthenticator:
             f"{IDENTITY_BASE}/oidc/token",
             data={
                 "grant_type": "authorization_code",
-                "client_id": self._client_id,
+                "client_id": _CLIENT_ID,
                 "code_verifier": self._code_verifier,
                 "code": oidc_code,
-                "redirect_uri": self._redirect_uri,
+                "redirect_uri": _REDIRECT_URI,
             },
             timeout=self.timeout,
         )

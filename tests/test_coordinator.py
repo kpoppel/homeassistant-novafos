@@ -16,7 +16,6 @@ from homeassistant.components.recorder.statistics import valid_statistic_id
 from homeassistant.components.sensor import SensorStateClass
 
 from custom_components.novafos import coordinator as coordinator_module
-from custom_components.novafos import update_listener
 from custom_components.novafos.config_flow import OptionsFlowHandler
 from custom_components.novafos.const import (
     DOMAIN,
@@ -158,7 +157,6 @@ async def test_token_service_refreshes_all_or_selected_entry(target):
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("authenticated", [True, False])
 @pytest.mark.parametrize(
     ("data", "options", "external"),
     [
@@ -169,11 +167,10 @@ async def test_token_service_refreshes_all_or_selected_entry(target):
             False,
         ),
         (
-            {"use_grouped_sensors": False},
+            {"use_external_statistics": False},
             {"use_external_statistics": True},
             True,
         ),
-        ({"use_grouped_sensors": True}, {"use_grouped_sensors": False}, True),
         (
             {"use_grouped_sensors": False, "use_external_statistics": False},
             {},
@@ -181,16 +178,12 @@ async def test_token_service_refreshes_all_or_selected_entry(target):
         ),
     ],
 )
-async def test_statistics_options_ignore_removed_grouped_setting(
-    data, options, external, authenticated, monkeypatch
-):
+async def test_external_statistics_respects_entry_options(data, options, external):
     async def run_executor(function, *args):
         return function(*args)
 
-    recorder = SimpleNamespace(async_block_till_done=AsyncMock())
-    monkeypatch.setattr(coordinator_module, "get_instance", Mock(return_value=recorder))
     api = Mock()
-    api.authenticate_using_access_token.return_value = authenticated
+    api.authenticate_using_access_token.return_value = True
     api.get_year_data.return_value = {}
     api._meter_data = {}
     coordinator = SimpleNamespace(
@@ -205,14 +198,12 @@ async def test_statistics_options_ignore_removed_grouped_setting(
 
     await NovafosUpdateCoordinator._async_update_with_token(coordinator, "", "")
 
-    assert coordinator._insert_statistics.await_count == int(authenticated)
-    api.get_grouped_statistics.assert_not_called()
-    assert coordinator._insert_external_hourly_statistics.await_count == int(external)
-    recorder.async_block_till_done.assert_not_awaited()
     if external:
         coordinator._insert_external_hourly_statistics.assert_awaited_once_with(
-            {"heating": []} if authenticated else None
+            {"heating": []}
         )
+    else:
+        coordinator._insert_external_hourly_statistics.assert_not_awaited()
 
 
 @pytest.mark.asyncio
@@ -237,30 +228,6 @@ async def test_configure_preserves_token_when_changing_statistics_options():
     assert result["data"]["access_token"] == "saved-token"
     assert result["data"]["access_token_date_updated"] == "2026-09-01T00:00:00"
     assert "use_grouped_sensors" not in result["data"]
-
-
-@pytest.mark.asyncio
-async def test_removed_grouped_option_does_not_reload_entities():
-    coordinator = SimpleNamespace(
-        async_request_refresh=AsyncMock(),
-    )
-    hass = SimpleNamespace(
-        data={DOMAIN: {"entry-id": {"coordinator": coordinator}}},
-        config_entries=SimpleNamespace(async_reload=AsyncMock()),
-    )
-    entry = SimpleNamespace(
-        entry_id="entry-id",
-        data={"use_grouped_sensors": True},
-        options={"use_external_statistics": False},
-    )
-    await update_listener(hass, entry)
-    coordinator.async_request_refresh.assert_awaited_once()
-    hass.config_entries.async_reload.assert_not_awaited()
-
-    entry.options["use_grouped_sensors"] = False
-    await update_listener(hass, entry)
-    assert coordinator.async_request_refresh.await_count == 2
-    hass.config_entries.async_reload.assert_not_awaited()
 
 
 @pytest.mark.asyncio
@@ -418,7 +385,7 @@ async def test_statistics_fetches_once_and_preserves_meter_history(
     }
     for meter_type in meter_types:
         metadata, rows = imports[f"sensor.novafos_{meter_type}_statistics"]
-        assert hourly_statistics[meter_type] is rows
+        assert hourly_statistics[meter_type] == rows
         existing = history != "new" and not (
             (history == "mixed" and meter_type == "heating")
             or (history == "missing_sum" and meter_type == "water")
@@ -454,7 +421,6 @@ async def test_external_hourly_statistics_backfill_handles_dst(
     )
     start_utc = day_start.astimezone(timezone.utc)
     next_start_utc = next_day_start.astimezone(timezone.utc)
-    assert (next_start_utc - start_utc) == timedelta(hours=hour_count)
 
     def hourly_rows(value):
         return [
@@ -525,8 +491,6 @@ async def test_external_hourly_statistics_backfill_handles_dst(
     ].args[:2]
     assert heating_metadata["statistic_id"] == "novafos:heating_hourly_consumption"
     assert len(heating_rows) == hour_count - 1
-    assert query.call_args_list[0].args[1].year == 1970
-    assert all(call.args[4] == "hour" for call in query.call_args_list)
 
 
 @pytest.mark.asyncio

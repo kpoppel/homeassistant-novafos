@@ -1,6 +1,7 @@
 """Portable MitID app approval; no Home Assistant or Novafos dependencies."""
 
 from collections.abc import Awaitable, Callable
+from enum import StrEnum
 from typing import Any, Protocol, TypeVar
 import asyncio
 
@@ -17,8 +18,21 @@ class AppAuthenticator(Protocol):
     def finalize_and_exchange_token(self) -> str: ...
 
 
+class FailureReason(StrEnum):
+    """Public error codes; never include provider response text."""
+
+    APPROVAL_FAILED = "approval_failed"
+    USER_NOT_FOUND = "user_not_found"
+    PORTAL_SETUP_REQUIRED = "portal_setup_required"
+    SYNC_FAILED = "sync_failed"
+
+
 class ApprovalFailed(RuntimeError):
-    """The MitID app did not approve the login."""
+    """The provider could not complete MitID approval."""
+
+    def __init__(self, reason: FailureReason = FailureReason.APPROVAL_FAILED) -> None:
+        super().__init__(reason.value)
+        self.reason = reason
 
 
 async def approve(
@@ -51,5 +65,5 @@ async def approve(
                     publish({"status": "verified"})
                     return await run(auth.finalize_and_exchange_token)
                 case _:
-                    raise ApprovalFailed("MitID app approval failed")
+                    raise ApprovalFailed
             await asyncio.sleep(0.5)

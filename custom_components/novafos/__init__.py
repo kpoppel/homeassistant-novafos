@@ -11,7 +11,7 @@ from homeassistant.core import HomeAssistant
 from homeassistant.exceptions import HomeAssistantError
 
 from .const import DOMAIN, METHOD, MITID
-from .mitid_login import PANEL, async_register_mitid
+from .mitid_login import MITID_LOGIN, async_register_mitid
 
 # The Novafos integration - not on PyPi, just bundled here.
 # Contrary to:
@@ -48,6 +48,10 @@ async def update_listener(hass: HomeAssistant, entry: ConfigEntry):
     )
     if entry.options.get(METHOD) != MITID:
         await coordinator.async_request_refresh()
+    elif entry.options.get(
+        "use_external_statistics", entry.data.get("use_external_statistics", True)
+    ):
+        await coordinator.async_backfill_external_statistics()
 
 
 async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
@@ -61,7 +65,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
         measurement_point_id=entry.data.get("measurement_point_id"),
     )
     coordinator = NovafosUpdateCoordinator(hass, api, entry)
-    login = hass.data[PANEL]
+    login = hass.data[MITID_LOGIN]
     initial_token = login.take_initial_token(entry.unique_id)
     if initial_token:
         try:

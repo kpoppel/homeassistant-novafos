@@ -12,22 +12,26 @@ from homeassistant.components.config.config_entries import (
     ConfigManagerFlowResourceView,
 )
 from homeassistant.components.http.auth import async_sign_path
+from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers.update_coordinator import UpdateFailed
 from homeassistant.setup import async_setup_component
 
 from custom_components.novafos.const import DOMAIN, METHOD, MITID, PORTAL
 from custom_components.novafos.coordinator import NovafosUpdateCoordinator
-from custom_components.novafos.mitid import ApprovalFailed, approve
+from custom_components.novafos.mitid import ApprovalFailed, FailureReason, approve
 from custom_components.novafos.mitid.home_assistant import MitIDLogin, Session
 from custom_components.novafos.mitid.kmd_mitid_auth import (
     _CaptureCodeRedirectHandler,
     _check_auth_url,
+    KMDMitIDAuthenticator,
+    oidc_code_missing_error,
+    portal_url,
 )
+from custom_components.novafos.mitid.mitid_browserclient import BrowserClient
 from custom_components.novafos.mitid_login import (
-    PANEL,
+    MITID_LOGIN,
     _sync_entries,
     async_register_mitid,
-    portal_url,
 )
 
 PORTAL_URL = "https://minforsyning-2.kmd.dk/?plant=378&utility=0"
@@ -73,17 +77,12 @@ async def test_cancelled_approval_does_not_exchange_a_token():
 
 
 async def test_live_challenge_websocket_requires_admin(
-    hass, hass_ws_client, hass_read_only_access_token, mocker
+    hass, hass_ws_client, hass_read_only_access_token
 ):
     admin = await hass_ws_client(hass)
     reader = await hass_ws_client(hass, access_token=hass_read_only_access_token)
-    register = mocker.patch(
-        "custom_components.novafos.mitid.home_assistant.panel_custom.async_register_panel"
-    )
     await async_register_mitid(hass)
-    assert register.call_args.kwargs["require_admin"] is True
-    assert register.call_args.kwargs.get("sidebar_title") is None
-    hass.data[PANEL].sessions["fixture"] = Session(
+    hass.data[MITID_LOGIN].sessions["fixture"] = Session(
         snapshot={"status": "otp", "code": "1234"}, token="not-for-the-frontend"
     )
     status_request = {
@@ -99,12 +98,9 @@ async def test_live_challenge_websocket_requires_admin(
 
 
 async def test_another_integration_can_register_and_sync_alongside_novafos(
-    hass, hass_ws_client, mocker
+    hass, hass_ws_client
 ):
     admin = await hass_ws_client(hass)
-    mocker.patch(
-        "custom_components.novafos.mitid.home_assistant.panel_custom.async_register_panel"
-    )
     await async_register_mitid(hass)
     auth = Mock()
     auth.poll_once.return_value = {"status": "completed"}
@@ -119,7 +115,7 @@ async def test_another_integration_can_register_and_sync_alongside_novafos(
         entry_portal={"account": "provider-tenant"}.get,
         sync=sync,
     )
-    await login.async_register("example-mitid", "/example_static/mitid.js")
+    login.async_register()
 
     async def command(domain, action, **fields):
         await admin.send_json_auto_id(
@@ -162,10 +158,6 @@ async def test_inline_qr_requires_signed_admin_access_and_expires_with_challenge
     mocker,
 ):
     assert await async_setup_component(hass, "websocket_api", {})
-    hass.config.components.add("panel_custom")
-    mocker.patch(
-        "custom_components.novafos.mitid.home_assistant.panel_custom.async_register_panel"
-    )
     mocker.patch(
         "custom_components.novafos.config_flow.async_setup_component",
         return_value=True,
@@ -203,10 +195,8 @@ async def test_inline_qr_requires_signed_admin_access_and_expires_with_challenge
     client = await hass_client_no_auth()
     module = await client.get("/novafos_static/mitid.js")
     assert module.status == 200
-    assert 'from "./mitid-ui.js"' in await module.text()
     shared_module = await client.get("/novafos_static/mitid-ui.js")
     assert shared_module.status == 200
-    assert "export function registerMitIDUI" in await shared_module.text()
     admin = await hass_client()
     index = "/api/config/config_entries/flow"
     initial = await (await admin.post(index, json={"handler": DOMAIN})).json()
@@ -244,7 +234,7 @@ async def test_inline_qr_requires_signed_admin_access_and_expires_with_challenge
         "hidden;visible",
     ]
 
-    login = hass.data[PANEL]
+    login = hass.data[MITID_LOGIN]
     session = next(iter(login.sessions.values()))
     approved.set()
     assert session.task is not None
@@ -333,6 +323,77 @@ def test_portal_is_canonical_and_rejects_untrusted_or_ambiguous_urls():
         portal_url("https://minforsyning-2.kmd.dk.example.org/?plant=378")
     with pytest.raises(ValueError):
         portal_url(f"{PORTAL_URL}&plant=1")
+
+
+def test_provider_uses_min_forsyning_directly_and_does_not_discover_other_portals():
+    auth = KMDMitIDAuthenticator()
+    auth.session.get = Mock(side_effect=ApprovalFailed)
+    with pytest.raises(ValueError):
+        auth.start_session("https://another-utility.example/?plant=378", "user")
+    auth.session.get.assert_not_called()
+
+    with pytest.raises(ApprovalFailed):
+        auth.start_session("https://minforsyning-2.kmd.dk/?plant=378&utility=4", "user")
+    request = auth.session.get.call_args
+    assert request.args == ("https://easy-energy-identity.kmd.dk/oidc/authorize",)
+    assert request.kwargs["params"]["utility"] == "0378004"
+    assert request.kwargs["params"]["login_type"] == "mf"
+
+
+def test_provider_classifies_unknown_user_without_response_details():
+    session = Mock()
+    session.get.return_value.status_code = 200
+    session.get.return_value.json.return_value = {
+        "brokerSecurityContext": "context",
+        "serviceProviderName": "Novafos",
+        "referenceTextHeader": "",
+        "referenceTextBody": "",
+    }
+    session.put.return_value.status_code = 400
+    session.put.return_value.json.return_value = {
+        "errorCode": "control.identity_not_found",
+        "detail": "private provider details",
+    }
+    client = BrowserClient("client", "session", session)
+    with pytest.raises(ApprovalFailed) as err:
+        client.identify_as_user_and_get_available_authenticators("example")
+    assert err.value.reason is FailureReason.USER_NOT_FOUND
+    assert str(err.value) == FailureReason.USER_NOT_FOUND
+
+
+@pytest.mark.parametrize("sync_fails", [False, True])
+async def test_session_publishes_safe_failure_reason(hass, sync_fails):
+    auth = Mock()
+    auth.poll_once.return_value = {"status": "completed"}
+    auth.finalize_and_exchange_token.return_value = "temporary-token"
+    start = Mock(return_value=auth)
+    sync = AsyncMock(side_effect=HomeAssistantError("private provider details"))
+    if sync_fails:
+        reason = FailureReason.SYNC_FAILED
+    else:
+        reason = FailureReason.PORTAL_SETUP_REQUIRED
+        start.side_effect = oidc_code_missing_error(
+            "https://identity.kmd.dk/Identity/Account/Register",
+            '<form><h1>Create an account</h1><input type="email"></form>',
+        )
+        assert start.side_effect.reason == reason
+    login = MitIDLogin(
+        hass,
+        DOMAIN,
+        start_auth=start,
+        list_entries=dict,
+        entry_portal=lambda _: PORTAL_URL,
+        sync=sync,
+    )
+    session = login.sessions[login.start(PORTAL_URL, "user", "meter")]
+    assert session.task is not None
+    await session.task
+    try:
+        assert session.snapshot == {"status": "error", "reason": reason.value}
+        assert session.token is None
+    finally:
+        if session.cleanup:
+            session.cleanup.cancel()
 
 
 def test_oidc_code_must_match_the_callback_and_state():

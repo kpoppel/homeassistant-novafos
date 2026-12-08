@@ -8,11 +8,12 @@ const defaultMessages = {
   done: "Data updated.",
   error: "Sign-in or sync failed. Try again.",
   sync_error: "MitID approved, but data could not be updated. Try syncing again.",
+  user_not_found: "MitID could not find that user ID. Check it and try again.",
+  portal_setup_required: "Complete registration, terms, or identity selection on the utility website, then try again.",
   expired: "This session has expired. Start a new MitID sign-in.",
+  cancelling: "Cancelling MitID sign-in. Wait before trying again.",
   cancelled: "MitID sign-in cancelled.",
   reconnecting: "Could not check the MitID status. Retrying…",
-  setup_done: "MitID approved. Return to the integration setup dialog and select Submit.",
-  panel_idle: "Use the MitID dashboard card to sync, or open this approval panel from integration setup.",
   list_error: "Could not load entries.",
   unavailable: "Unavailable",
   fixed_unavailable: "The configured entry is unavailable or not enabled for MitID.",
@@ -20,9 +21,22 @@ const defaultMessages = {
   editor_unavailable: "Configured entry unavailable",
 };
 
-class MitIDPanel extends HTMLElement {
-  get embedded() {
-    return false;
+class MitIDCard extends HTMLElement {
+  setConfig(config) {
+    this.configEntryId = typeof config.config_entry_id === "string"
+      ? config.config_entry_id.trim()
+      : "";
+    this.titleText = typeof config.title === "string" && config.title.trim()
+      ? config.title.trim()
+      : this.ui.title;
+    if (this.card) {
+      this.card.header = this.titleText;
+      if (this.entriesLoaded && !this.session && !this.starting) this.updateEntry();
+    }
+  }
+
+  getCardSize() {
+    return 4;
   }
 
   set hass(hass) {
@@ -48,19 +62,16 @@ class MitIDPanel extends HTMLElement {
   initialize() {
     if (!this.isConnected || !this._hass) return;
     if (!this.shadowRoot) {
-      this.setup = this.embedded ? null : new URLSearchParams(location.search).get("setup");
-      this.session = this.setup;
       this.attachShadow({ mode: "open" }).innerHTML = `
         <style>
-          main { max-width: 36rem; margin: 1.5rem auto; padding: 1rem; }
+          main { padding: 16px; }
           form { display: grid; gap: 1rem; }
           label { display: grid; gap: .25rem; }
           input, select, button { font: inherit; padding: .5rem; }
           img { width: min(16rem,100%); }
           output { display: block; font-size: 2rem; letter-spacing: .2em; }
           [hidden] { display: none !important; }
-          .embedded { margin: 0; padding: 16px; max-width: none; }
-          .embedded input, .embedded select, .embedded button {
+          input, select, button {
             box-sizing: border-box;
             min-height: 42px;
             min-width: 0;
@@ -69,15 +80,15 @@ class MitIDPanel extends HTMLElement {
             color: var(--primary-text-color);
             background: var(--card-background-color, #fff);
           }
-          .embedded button[type="submit"] {
+          button[type="submit"] {
             background: var(--primary-color, #03a9f4);
             color: var(--text-primary-color, #fff);
             font-weight: 600;
             border-color: transparent;
           }
-          .embedded button:disabled { opacity: .55; }
-          .embedded .selected-entry { margin: 0 0 8px; color: var(--secondary-text-color); }
-          .embedded [role="status"] {
+          button:disabled { opacity: .55; }
+          .selected-entry { margin: 0 0 8px; color: var(--secondary-text-color); }
+          [role="status"] {
             margin: 12px 0 0;
             padding: 10px 12px;
             border-radius: 8px;
@@ -85,21 +96,20 @@ class MitIDPanel extends HTMLElement {
             background: color-mix(in srgb, var(--status-color) 12%, transparent);
             --status-color: var(--primary-color, #03a9f4);
           }
-          .embedded [role="status"]:empty { margin: 0; padding: 0; }
-          .embedded [data-state="done"] { --status-color: var(--success-color, #388e3c); }
-          .embedded [data-state="error"] { --status-color: var(--error-color, #db4437); }
-          .embedded [data-state="expired"] { --status-color: var(--warning-color, #ed6c02); }
-          .embedded img {
+          [role="status"]:empty { margin: 0; padding: 0; }
+          [data-state="done"] { --status-color: var(--success-color, #388e3c); }
+          [data-state="error"] { --status-color: var(--error-color, #db4437); }
+          [data-state="expired"] { --status-color: var(--warning-color, #ed6c02); }
+          img {
             display: block;
             margin: 12px auto;
             background: #fff;
             border-radius: 8px;
           }
-          .embedded output { text-align: center; padding: 12px 0; }
-          .embedded button[type="button"] { margin-top: 12px; }
+          output { text-align: center; padding: 12px 0; }
+          button[type="button"] { margin-top: 12px; }
         </style>
-        <main>
-          <h1></h1>
+        <ha-card><main>
           <p class="selected-entry" hidden></p>
           <form>
             <label class="entry-picker"><span></span><select required></select></label>
@@ -110,19 +120,11 @@ class MitIDPanel extends HTMLElement {
           <img hidden alt="MitID QR code">
           <output hidden></output>
           <button type="button" hidden>Cancel</button>
-        </main>`;
+        </main></ha-card>`;
       const get = (selector) => this.shadowRoot.querySelector(selector);
-      get("h1").textContent = this.ui.title;
       get(".entry-picker span").textContent = this.ui.entryLabel;
-      if (this.embedded) {
-        const main = get("main");
-        main.classList.add("embedded");
-        get("h1").remove();
-        this.card = document.createElement("ha-card");
-        this.card.header = this.titleText;
-        main.replaceWith(this.card);
-        this.card.append(main);
-      }
+      this.card = get("ha-card");
+      this.card.header = this.titleText;
       this.form = get("form");
       this.select = get("select");
       this.username = get("input");
@@ -134,16 +136,14 @@ class MitIDPanel extends HTMLElement {
       this.code = get("output");
       this.cancel = get("button[type=button]");
       const isAdmin = this._hass.user?.is_admin !== false;
-      this.form.hidden = !this.embedded || !isAdmin;
+      this.form.hidden = !isAdmin;
       this.form.addEventListener("submit", (event) => {
         event.preventDefault();
         void this.start();
       });
       this.cancel.addEventListener("click", () => void this.cancelSession());
       if (!isAdmin) this.showStatus("Only Home Assistant administrators can sync with MitID.");
-      else if (this.embedded) void this.list();
-      else if (this.setup) this.renderChallenge({ status: "starting" });
-      else this.showStatus(this.ui.messages.panel_idle);
+      else void this.list();
     }
     if (this.session && !this.pollTimer && !this.polling) this.schedulePoll(0);
   }
@@ -180,11 +180,11 @@ class MitIDPanel extends HTMLElement {
   }
 
   async start() {
-    if (!this.embedded || this.starting || this.session || this.submit.disabled) return;
+    if (this.starting || this.session || this.submit.disabled) return;
     const entryId = this.select.value;
     const username = this.username.value;
     this.starting = true;
-    this.syncing = false;
+    this.activeStatus = "starting";
     this.entry.textContent = `${this.ui.entryLabel}: ${this.select.selectedOptions[0].text}`;
     this.entry.hidden = false;
     this.form.hidden = true;
@@ -206,16 +206,18 @@ class MitIDPanel extends HTMLElement {
   }
 
   resetForm() {
-    if (!this.embedded) return;
     this.form.hidden = false;
     this.updateEntry();
   }
 
   async cancelSession() {
+    this.cancelPending = this.cancel.disabled = true;
     try {
       await this.call("cancel", { session: this.session });
     } catch {
       this.showStatus("Could not cancel the MitID session.", "error");
+    } finally {
+      this.cancelPending = this.cancel.disabled = false;
     }
   }
 
@@ -229,7 +231,6 @@ class MitIDPanel extends HTMLElement {
     try {
       const challenge = await this.call("status", { session: this.session });
       if (!this.isConnected) return;
-      if (challenge.status === "syncing") this.syncing = true;
       this.renderChallenge(challenge);
       if (terminal.has(challenge.status)) {
         this.session = null;
@@ -250,13 +251,18 @@ class MitIDPanel extends HTMLElement {
     this.status.dataset.state = state;
   }
 
-  renderChallenge({ status, frames = [], code = "" }) {
+  renderChallenge({ status, reason, frames = [], code = "" }) {
     const { messages } = this.ui;
-    const message = status === "error" && this.syncing ? messages.sync_error : messages[status];
-    this.showStatus(status === "done" && this.setup
-      ? messages.setup_done
-      : message, status);
-    this.cancel.hidden = !this.session || terminal.has(status) || this.syncing;
+    const errors = {
+      sync_failed: messages.sync_error,
+      user_not_found: messages.user_not_found,
+      portal_setup_required: messages.portal_setup_required,
+    };
+    if (status !== "reconnecting") this.activeStatus = status;
+    this.showStatus(status === "error" ? (errors[reason] ?? messages.error) : messages[status], status);
+    this.cancel.hidden = !this.session || terminal.has(status)
+      || ["cancelling", "syncing"].includes(this.activeStatus);
+    this.cancel.disabled = this.cancelPending ?? false;
     this.code.hidden = status !== "otp";
     this.code.textContent = status === "otp" ? code : "";
     this.qr.hidden = status !== "qr" || frames.length !== 2;
@@ -276,29 +282,6 @@ class MitIDPanel extends HTMLElement {
       flip();
       this.frameTimer = setInterval(flip, 1000);
     }
-  }
-}
-
-class MitIDCard extends MitIDPanel {
-  get embedded() {
-    return true;
-  }
-
-  setConfig(config) {
-    this.configEntryId = typeof config.config_entry_id === "string"
-      ? config.config_entry_id.trim()
-      : "";
-    this.titleText = typeof config.title === "string" && config.title.trim()
-      ? config.title.trim()
-      : this.ui.title;
-    if (this.card) {
-      this.card.header = this.titleText;
-      if (this.entriesLoaded && !this.session && !this.starting) this.updateEntry();
-    }
-  }
-
-  getCardSize() {
-    return 4;
   }
 }
 
@@ -362,19 +345,13 @@ class MitIDCardEditor extends HTMLElement {
   }
 }
 
-export function registerMitIDUI({
+export function registerMitIDCard({
   domain, name, description, title = `${name} · Sync with MitID`,
   entryLabel = "Entry", messages = {},
 }) {
-  const panelTag = `${domain}-mitid`;
-  const cardTag = `${panelTag}-card`;
+  const cardTag = `${domain}-mitid-card`;
   const editorTag = `${cardTag}-editor`;
   const ui = { command: `${domain}/mitid`, title, entryLabel, messages: { ...defaultMessages, ...messages } };
-  if (!customElements.get(panelTag)) {
-    customElements.define(panelTag, class extends MitIDPanel {
-      get ui() { return ui; }
-    });
-  }
   if (customElements.get(cardTag)) return;
   customElements.define(editorTag, class extends MitIDCardEditor {
     get ui() { return ui; }

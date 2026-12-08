@@ -14,7 +14,7 @@ from xml.etree import ElementTree
 from aiohttp import web
 
 import voluptuous as vol
-from homeassistant.components import panel_custom, websocket_api
+from homeassistant.components import websocket_api
 from homeassistant.components.http import (
     KEY_HASS_USER,
     HomeAssistantView,
@@ -24,7 +24,7 @@ from homeassistant.config_entries import ConfigFlow, ConfigFlowResult
 from homeassistant.core import HomeAssistant, callback
 from homeassistant.exceptions import HomeAssistantError
 
-from . import AppAuthenticator, approve
+from . import AppAuthenticator, ApprovalFailed, FailureReason, T, approve
 
 _LOGGER = logging.getLogger(__name__)
 _SESSION_TTL = 120
@@ -98,9 +98,12 @@ class MitIDLogin:
         session = self.sessions.get(key)
         if session is None or session.snapshot["status"] == "syncing":
             return
+        running = session.task is not None and not session.task.done()
+        if not running and session.token is None:
+            return
         session.token = None
-        session.update({"status": "cancelled"})
         session.cancel_requested = True
+        session.update({"status": "cancelling" if running else "cancelled"})
 
     def take_setup_token(self, key: str) -> str | None:
         session = self.sessions.get(key)
@@ -139,21 +142,39 @@ class MitIDLogin:
         username: str,
         entry_id: str | None,
     ) -> None:
+        pending: asyncio.Future[Any] | None = None
+
+        def discard_abandoned_result(work: asyncio.Future[Any]) -> None:
+            if not work.cancelled():
+                work.exception()
+
+        async def run(job: Callable[[], T]) -> T:
+            nonlocal pending
+            work = asyncio.ensure_future(self.hass.async_add_executor_job(job))
+            pending = work
+            try:
+                return await asyncio.shield(work)
+            except asyncio.CancelledError:
+                work.add_done_callback(discard_abandoned_result)
+                raise
+
         def show(challenge: dict[str, Any]) -> None:
             if session.cancel_requested:
                 raise asyncio.CancelledError
             session.update(challenge)
 
         try:
+            if session.cancel_requested:
+                raise asyncio.CancelledError
             token = await approve(
                 lambda: self._start_auth(portal, username),
-                self.hass.async_add_executor_job,
+                run,
                 show,
                 timeout=_APPROVAL_TIMEOUT,
                 cancelled=lambda: session.cancel_requested,
             )
             if session.cancel_requested:
-                return
+                raise asyncio.CancelledError
             if entry_id is None:
                 session.token = token
             else:
@@ -162,18 +183,35 @@ class MitIDLogin:
         except asyncio.CancelledError:
             session.update({"status": "cancelled"})
             raise
-        except TimeoutError:
-            session.update({"status": "expired"})
         except (
             Exception
         ) as err:  # vendor raises bare Exception with provider response bodies
+            phase = session.snapshot["status"]
+            if isinstance(err, TimeoutError) and phase != "syncing":
+                if pending is not None and not pending.done():
+                    # Do not permit a retry while a timed-out provider call still runs.
+                    await asyncio.wait((pending,))
+                session.update(
+                    {"status": "cancelled" if session.cancel_requested else "expired"}
+                )
+                return
+            if session.cancel_requested:
+                session.update({"status": "cancelled"})
+                return
+            if phase == "syncing":
+                reason = FailureReason.SYNC_FAILED
+            elif isinstance(err, ApprovalFailed):
+                reason = err.reason
+            else:
+                reason = FailureReason.APPROVAL_FAILED
             _LOGGER.warning(
-                "%s MitID %s failed (%s)",
+                "%s MitID %s failed: %s (%s)",
                 self.domain,
-                session.snapshot["status"],
+                phase,
+                reason,
                 type(err).__name__,
             )
-            session.update({"status": "error"})
+            session.update({"status": "error", "reason": reason.value})
         else:
             session.update({"status": "done"})
         finally:
@@ -225,11 +263,9 @@ class MitIDLogin:
             progress_task=task,
         )
 
-    async def async_register(self, panel: str, module_url: str) -> None:
-        """Register the admin-only panel, QR view, and domain-scoped websocket."""
-        await panel_custom.async_register_panel(
-            self.hass, panel, panel, module_url=module_url, require_admin=True
-        )
+    @callback
+    def async_register(self) -> None:
+        """Register the admin-only QR view and domain-scoped websocket."""
         self.hass.http.register_view(MitIDQRView(self))
 
         @websocket_api.require_admin

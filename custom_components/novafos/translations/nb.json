@@ -36,6 +36,8 @@
             "invalid_portal": "Indtast HTTPS-loginadressen til Min Forsyning for dit vandværk, inklusive værksnummeret.",
             "mitid_busy": "Et MitID-login er allerede i gang. Afslut eller annuller det, før du prøver igen.",
             "mitid_failed": "MitID-login mislykkedes. Tjek dit bruger-ID, og prøv igen. Hvis du valgte den forkerte kommune, skal du lukke dialogen og begynde forfra.",
+            "mitid_user_not_found": "MitID kunne ikke finde dit bruger-ID. Tjek det, og prøv igen.",
+            "mitid_portal_setup_required": "Gennemfør registrering, accept af vilkår eller valg af identitet på forsyningens hjemmeside, og prøv igen.",
             "mitid_retry": "MitID-login blev ikke gennemført eller er udløbet. Prøv igen.",
             "unknown": "Uventet fejl"
         },

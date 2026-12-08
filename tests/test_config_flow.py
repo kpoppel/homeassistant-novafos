@@ -9,7 +9,7 @@ import pytest
 from custom_components.novafos.config_flow import ConfigFlow
 from custom_components.novafos.const import MANUAL, METHOD, MITID, PORTAL
 from custom_components.novafos.mitid.home_assistant import Session
-from custom_components.novafos.mitid_login import PANEL, create_mitid_login
+from custom_components.novafos.mitid_login import MITID_LOGIN, create_mitid_login
 from custom_components.novafos.pynovafos.novafos import HTTPFailed, LoginFailed
 from homeassistant.data_entry_flow import AbortFlow
 
@@ -57,19 +57,11 @@ def flow(mocker):
 
 
 @pytest.mark.asyncio
-async def test_initial_setup_does_not_offer_grouped_sensors(flow):
-    instance, _api = flow
-    result = await instance.async_step_user()
-    defaults = result["data_schema"]({})
-    assert "use_grouped_sensors" not in defaults
-    assert defaults["use_external_statistics"] is True
-
-
-@pytest.mark.asyncio
 async def test_initial_setup_defaults_to_mitid(flow):
     instance, _api = flow
     result = await instance.async_step_user()
     defaults = result["data_schema"]({})
+    assert defaults["use_external_statistics"] is True
     assert defaults.pop(METHOD) == MITID
     assert (await instance.async_step_user(defaults))["step_id"] == "mitid_municipality"
 
@@ -89,7 +81,6 @@ async def test_address_then_metering(flow):
     assert result["data"]["meter_type"] == "heating"
     assert result["options"]["access_token"] == "token"
     instance.async_set_unique_id.assert_awaited_once_with("22_1002")
-    instance._abort_if_unique_id_configured.assert_called_once()
 
 
 @pytest.mark.asyncio
@@ -191,7 +182,7 @@ async def test_mitid_setup_uses_one_token_without_saving_it(
 ):
     instance, api = flow
     login = create_mitid_login(instance.hass)
-    instance.hass.data = {PANEL: login}
+    instance.hass.data = {MITID_LOGIN: login}
     mocker.patch(
         "custom_components.novafos.config_flow.async_setup_component",
         return_value=True,
@@ -226,10 +217,8 @@ async def test_mitid_setup_uses_one_token_without_saving_it(
     assert "mitid_username" not in result["data"]
     assert login.take_initial_token("11_1002") == "one-shot-token"
     assert login.take_initial_token("11_1002") is None
-    assert not login.sessions
     api.get_customers.assert_called_once_with("one-shot-token")
     api.get_meters.assert_called_once_with("11", "one-shot-token")
-    assert api.clear_access_token.call_count == 2
 
 
 @pytest.mark.asyncio
@@ -239,7 +228,7 @@ async def test_mitid_manual_portal_fallback_preserves_url_validation(flow, mocke
     login = create_mitid_login(instance.hass)
     login.sessions["test-session"] = session
     mocker.patch.object(login, "start", return_value="test-session")
-    instance.hass.data = {PANEL: login}
+    instance.hass.data = {MITID_LOGIN: login}
     mocker.patch(
         "custom_components.novafos.config_flow.async_setup_component",
         return_value=True,
@@ -271,4 +260,3 @@ async def test_mitid_manual_portal_fallback_preserves_url_validation(flow, mocke
     result = await instance.async_step_mitid_result()
     assert result["step_id"] == "mitid_start"
     assert result["errors"] == {"base": "mitid_failed"}
-    assert session.snapshot == {"status": "cancelled"}

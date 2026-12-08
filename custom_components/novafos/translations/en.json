@@ -36,6 +36,8 @@
             "invalid_portal": "Enter the HTTPS Min Forsyning login URL for your waterworks, including its plant number.",
             "mitid_busy": "A MitID sign-in is already in progress. Finish or cancel it before retrying.",
             "mitid_failed": "MitID sign-in failed. Check your user ID and try again. If you chose the wrong municipality, close this dialog and start again.",
+            "mitid_user_not_found": "MitID could not find that user ID. Check it and try again.",
+            "mitid_portal_setup_required": "Complete registration, terms, or identity selection on the utility website, then try again.",
             "mitid_retry": "The MitID sign-in did not complete or expired. Try again.",
             "unknown": "Unexpected error"
         },

@@ -5,7 +5,7 @@
     "@kpoppel"
   ],
   "config_flow": true,
-  "dependencies": ["http", "panel_custom", "websocket_api"],
+  "dependencies": ["http", "websocket_api"],
   "documentation": "https://github.com/kpoppel/homeassistant-novafos",
   "homekit": {},
   "iot_class": "cloud_polling",

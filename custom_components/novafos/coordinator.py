@@ -83,6 +83,11 @@ class NovafosUpdateCoordinator(DataUpdateCoordinator):
             finally:
                 self.api.clear_access_token()
 
+    async def async_backfill_external_statistics(self) -> None:
+        """Import external statistics from Recorder without refreshing meter data."""
+        async with self._sync_lock:
+            await self._insert_external_hourly_statistics()
+
     async def _async_update_with_token(self, token, updated, *, one_shot=False):
         _LOGGER.debug("Performing token based authentication")
 

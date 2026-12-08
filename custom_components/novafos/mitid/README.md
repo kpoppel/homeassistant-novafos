@@ -2,8 +2,9 @@
 
 The [MitID approval loop](__init__.py) depends only on the Python standard library.
 It takes a provider authenticator, an executor, and a challenge callback. The included `KMDMitIDAuthenticator`
-handles KMD Easy Energy/NemLog-in and needs `beautifulsoup4`, `pycryptodome`, `qrcode`, and `requests`. For another
-provider, implement `AppAuthenticator` with that provider's supported sign-in flow.
+supports the MitID app on KMD Min Forsyning 2 only and needs `beautifulsoup4`, `pycryptodome`, and `qrcode`.
+For another provider, implement `AppAuthenticator` with that provider's supported sign-in flow. Raise
+`ApprovalFailed` with a `FailureReason` for known approval failures; provider responses are not sent to the UI.
 
 To reuse the Home Assistant pieces, copy the MitID package into your integration
 and use your own domain. Keep the [upstream notices and licenses](NOTICE).
@@ -13,9 +14,9 @@ and use your own domain. Keep the [upstream notices and licenses](NOTICE).
   (`None` for ineligible entries), and async `sync(entry_id, portal, token)`. The sync callback must check
   that the approved account can access the selected entry and must not persist the token. See the
   [Novafos adapter](../mitid_login.py) for static files and API registration.
-- **Dashboard and panel:** Serve the [shared JavaScript module](mitid_ui.js) and
-  call `registerMitIDUI` from [a small wrapper](../mitid_panel.js). Use the same domain
-  as the backend and register the panel as `<domain>-mitid`. The wrapper sets the card name, entry label, and
+- **Dashboard:** Serve the [shared JavaScript module](mitid_ui.js) and
+  call `registerMitIDCard` from [a small wrapper](../mitid_card.js) with the same domain as the backend.
+  The wrapper sets the card name, entry label, and
   optional status text; existing cards use `custom:<domain>-mitid-card` with optional `title` and `config_entry_id`.
 - **Onboarding:** In your config flow, validate the provider selection, call `start(portal, username)` without
   an entry ID, and return `show_progress(flow, session_id, refresh_token_id)` from the wait step. Pass the

@@ -7,8 +7,8 @@ import threading
 import time
 
 import qrcode
-import requests
-from .CustomSRP import CustomSRP, hex_to_bytes, bytes_to_hex, pad
+from .. import ApprovalFailed, FailureReason
+from .CustomSRP import CustomSRP, bytes_to_hex, pad
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -18,7 +18,7 @@ class BrowserClient:
         self,
         client_hash: str,
         authentication_session_id: str,
-        requests_session=requests.Session(),
+        requests_session,
     ):
         self.qr_display_thread_lock = threading.Lock()
         self.session = requests_session
@@ -34,7 +34,7 @@ class BrowserClient:
             _LOGGER.error(
                 "Failed to get authentication session, status code %s", r.status_code
             )
-            raise Exception(r.content)
+            raise ApprovalFailed
 
         r = r.json()
         # This is all needed for flowValueProofs later on
@@ -46,17 +46,6 @@ class BrowserClient:
             f"Beginning login session for {self.service_provider_name}"
         )
         _LOGGER.info(f"Beginning login session for {self.service_provider_name}")
-
-    def __display_qr_ascii(self, stop_event):
-
-        frame = True
-        while not stop_event.is_set():
-            # os.system("cls" if os.name == "nt" else "clear")
-            # print("Scan this QR Code in the app:")
-            qr1, qr2 = self.__get_qr_codes()
-            # print(render_qr(qr1) if frame else render_qr(qr2))
-            frame = not frame
-            stop_event.wait(1)
 
     def __set_qr_codes(self, qr1, qr2):
         with self.qr_display_thread_lock:
@@ -307,7 +296,7 @@ class BrowserClient:
                 and r.json()["errorCode"] == "control.identity_not_found"
             ):
                 _LOGGER.error("MitID user does not exist.")
-                raise Exception(r.content)
+                raise ApprovalFailed(FailureReason.USER_NOT_FOUND)
 
             if (
                 r.status_code == 400
@@ -466,395 +455,6 @@ class BrowserClient:
             raise Exception(
                 f"Was not able to choose the desired authenticator ({authenticator_type}), instead we received ({self.current_authenticator_type})"
             )
-
-    def authenticate_with_token(self, token_digits: str):
-        self.__select_authenticator("TOKEN")
-
-        timer_1 = time.time()
-        SRP = CustomSRP()
-        A = SRP.SRPStage1()
-        timer_1 = time.time() - timer_1
-
-        r = self.session.post(
-            f"https://www.mitid.dk/mitid-code-token-auth/v1/authenticator-sessions/{self.current_authenticator_session_id}/codetoken-init",
-            json={"randomA": {"value": A}},
-        )
-        if r.status_code != 200:
-            _LOGGER.error(
-                f"Failed to init TOTP code protocol, status code {r.status_code}"
-            )
-            raise Exception(r.content)
-
-        timer_2 = time.time()
-        r = r.json()
-        # pbkdfSalt is not actually used even though we receive it, what the hell are they doing here?
-        # This seems like schlock
-        # pbkdfSalt = r["pbkdf2Salt"]["value"]
-        srpSalt = r["srpSalt"]["value"]
-        randomB = r["randomB"]["value"]
-
-        m1 = SRP.SRPStage3(
-            srpSalt,
-            randomB,
-            bytes_to_hex(self.current_authenticator_session_flow_key.encode("utf-8")),
-            self.current_authenticator_session_id,
-        )
-
-        unhashed_flow_value_proof = self.__create_flow_value_proof()
-        m = hashlib.sha256()
-        unhashed_flow_value_proof_key = "OTP" + token_digits + bytes_to_hex(SRP.K_bits)
-        m.update(unhashed_flow_value_proof_key.encode("utf8"))
-        flow_value_proof_key = m.digest()
-
-        flow_value_proof = hmac.new(
-            flow_value_proof_key, unhashed_flow_value_proof, hashlib.sha256
-        ).hexdigest()
-
-        timer_2 = time.time() - timer_2
-        front_end_processing_time = int((timer_1 + timer_2) * 1000)
-
-        r = self.session.post(
-            f"https://www.mitid.dk/mitid-code-token-auth/v1/authenticator-sessions/{self.current_authenticator_session_id}/codetoken-prove",
-            json={
-                "m1": {"value": m1},
-                "flowValueProof": {"value": flow_value_proof},
-                "frontEndProcessingTime": front_end_processing_time,
-            },
-        )
-        if r.status_code != 204:
-            _LOGGER.error(f"Failed to submit TOTP code, status code {r.status_code}")
-            raise Exception(r.content)
-
-        r = self.session.post(
-            f"https://www.mitid.dk/mitid-core-client-backend/v2/authentication-sessions/{self.authentication_session_id}/next",
-            json={"combinationId": ""},
-        )
-        if r.status_code != 200:
-            _LOGGER.error(f"Failed to prove TOTP code, status code {r.status_code}")
-            raise Exception(r.content)
-
-        if (
-            r.json()["errors"]
-            and len(r.json()["errors"]) > 0
-            and r.json()["errors"][0]["errorCode"] == "TOTP_INVALID"
-        ):
-            error_text = r.json()["errors"][0]["message"]
-            _LOGGER.error(
-                f"Could not log in with the provided TOTP code, got the following message: {error_text}"
-            )
-            raise Exception(r.content)
-
-        r = r.json()
-        if (
-            "nextAuthenticator" not in r
-            or "authenticatorType" not in r["nextAuthenticator"]
-            or r["nextAuthenticator"]["authenticatorType"] != "PASSWORD"
-        ):
-            _LOGGER.error(
-                "Ran into an unexpected situation, was expecting to be asked for password after TOTP but got the following response"
-            )
-            raise Exception(r.content)
-
-        self.current_authenticator_type = r["nextAuthenticator"]["authenticatorType"]
-        self.current_authenticator_session_flow_key = r["nextAuthenticator"][
-            "authenticatorSessionFlowKey"
-        ]
-        self.current_authenticator_eafe_hash = r["nextAuthenticator"]["eafeHash"]
-        self.current_authenticator_session_id = r["nextAuthenticator"][
-            "authenticatorSessionId"
-        ]
-        _LOGGER.info("Token code accepted, you now need to validate your password")
-
-    def authenticate_with_password(self, password: str):
-        if self.current_authenticator_type != "PASSWORD":
-            raise Exception(
-                f"You cannot authenticate with password before completing authentication with token code, the current authenticator type was ({self.current_authenticator_type})"
-            )
-
-        timer_1 = time.time()
-        SRP = CustomSRP()
-        A = SRP.SRPStage1()
-        timer_1 = time.time() - timer_1
-
-        r = self.session.post(
-            f"https://www.mitid.dk/mitid-password-auth/v1/authenticator-sessions/{self.current_authenticator_session_id}/init",
-            json={"randomA": {"value": A}},
-        )
-        if r.status_code != 200:
-            _LOGGER.error(
-                f"Failed to init password protocol, status code {r.status_code}"
-            )
-            raise Exception(r.content)
-
-        timer_2 = time.time()
-        r = r.json()
-        pbkdfSalt = r["pbkdf2Salt"]["value"]
-        srpSalt = r["srpSalt"]["value"]
-        randomB = r["randomB"]["value"]
-
-        password = hashlib.pbkdf2_hmac(
-            "sha256", password.encode("utf-8"), hex_to_bytes(pbkdfSalt), 20000, 32
-        ).hex()
-
-        m1 = SRP.SRPStage3(
-            srpSalt, randomB, password, self.current_authenticator_session_id
-        )
-
-        unhashed_flow_value_proof = self.__create_flow_value_proof()
-        m = hashlib.sha256()
-        unhashed_flow_value_proof_key = "flowValues" + bytes_to_hex(SRP.K_bits)
-        m.update(unhashed_flow_value_proof_key.encode("utf8"))
-        flow_value_proof_key = m.digest()
-
-        flow_value_proof = hmac.new(
-            flow_value_proof_key, unhashed_flow_value_proof, hashlib.sha256
-        ).hexdigest()
-
-        timer_2 = time.time() - timer_2
-        front_end_processing_time = int((timer_1 + timer_2) * 1000)
-
-        r = self.session.post(
-            f"https://www.mitid.dk/mitid-password-auth/v1/authenticator-sessions/{self.current_authenticator_session_id}/password-prove",
-            json={
-                "m1": {"value": m1},
-                "flowValueProof": {"value": flow_value_proof},
-                "frontEndProcessingTime": front_end_processing_time,
-            },
-        )
-        if r.status_code != 204:
-            _LOGGER.error(f"Failed to submit password, status code {r.status_code}")
-            raise Exception(r.content)
-
-        r = self.session.post(
-            f"https://www.mitid.dk/mitid-core-client-backend/v2/authentication-sessions/{self.authentication_session_id}/next",
-            json={"combinationId": ""},
-        )
-        if r.status_code != 200:
-            _LOGGER.error(f"Failed to prove password, status code {r.status_code}")
-            raise Exception(r.content)
-
-        r = r.json()
-        if r["errors"] and len(r["errors"]) > 0:
-            if r["errors"][0]["errorCode"] == "PASSWORD_INVALID":
-                error_text = r["errors"][0]["message"]
-                _LOGGER.error(
-                    f"Could not log in with the provided password, got the following message: {error_text}"
-                )
-                raise Exception(error_text)
-            elif r["errors"][0]["errorCode"] == "core.psd2.error":
-                error_text = r["errors"][0]["message"]
-                _LOGGER.error(
-                    f"Could not log in due to an error, probably due to a wrong password provided. Got the following message: {error_text}"
-                )
-                raise Exception(error_text)
-            else:
-                error_text = r["errors"][0]["message"]
-                _LOGGER.error(
-                    f"Could not log in due to an unknown error, got the following message: {error_text}"
-                )
-                raise Exception(error_text)
-
-        self.finalization_authentication_session_id = r["nextSessionId"]
-        self.status_message = "Password accepted, finalizing authentication"
-        _LOGGER.info(
-            "Password was accepted, you can now finalize authentication and receive your authorization code"
-        )
-
-    def authenticate_with_app(self):
-        self.__select_authenticator("APP")
-
-        r = self.session.post(
-            f"https://www.mitid.dk/mitid-code-app-auth/v1/authenticator-sessions/web/{self.current_authenticator_session_id}/init-auth",
-            json={},
-        )
-        if r.status_code != 200:
-            _LOGGER.error(f"Failed to request app login, status code {r.status_code}")
-            raise Exception(r.content)
-
-        r = r.json()
-        if (
-            "errorCode" in r
-            and r["errorCode"]
-            == "auth.codeapp.authentication.parallel_sessions_detected"
-        ):
-            _LOGGER.error(
-                "Parallel app sessions detected, only a single app login session can be happening at any one time"
-            )
-            raise Exception(
-                "Parallel app sessions detected. Please wait a few minutes before trying again."
-            )
-
-        poll_url = r["pollUrl"]
-        ticket = r["ticket"]
-        self.status_message = "Login request has been made, open your MitID app now"
-        _LOGGER.info("Login request has been made, open your MitID app now")
-        qr_stop_event = None
-        qr_display_thread = None
-        while True:
-            r = self.session.post(poll_url, json={"ticket": ticket})
-
-            if r.status_code == 200 and r.json()["status"] == "timeout":
-                continue
-
-            if r.status_code == 200 and r.json()["status"] == "channel_validation_otp":
-                self.status_message = f"Please use the following OTP code in the app: {r.json()['channelBindingValue']}"
-                # Never log the one-time code itself.
-                _LOGGER.info("MitID OTP code is ready in the app flow")
-                continue
-
-            if r.status_code == 200 and r.json()["status"] == "channel_validation_tqr":
-                qr_data = {
-                    "v": 1,
-                    "p": 1,
-                    "t": 2,
-                    "h": r.json()["channelBindingValue"][
-                        : int(len(r.json()["channelBindingValue"]) / 2)
-                    ],
-                    "uc": r.json()["updateCount"],
-                }
-                qr1 = qrcode.QRCode(border=1)
-                qr1.add_data(json.dumps(qr_data, separators=(",", ":")))
-                qr1.make()
-
-                qr_data["p"] = 2
-                qr_data["h"] = r.json()["channelBindingValue"][
-                    int(len(r.json()["channelBindingValue"]) / 2) :
-                ]
-
-                qr2 = qrcode.QRCode(border=1)
-                qr2.add_data(json.dumps(qr_data, separators=(",", ":")))
-                qr2.make()
-
-                self.__set_qr_codes(qr1, qr2)
-
-                if qr_stop_event is None:
-                    qr_stop_event = threading.Event()
-                    qr_display_thread = threading.Thread(
-                        target=self.__display_qr_ascii, args=[qr_stop_event]
-                    )
-                    qr_display_thread.start()
-
-                continue
-
-            if r.status_code == 200 and r.json()["status"] == "channel_verified":
-                if qr_display_thread and qr_display_thread.is_alive():
-                    qr_stop_event.set()
-                    qr_display_thread.join()
-                self.status_message = "The OTP/QR code has been verified, now waiting user to approve login"
-                _LOGGER.info(
-                    "The OTP/QR code has been verified, now waiting user to approve login"
-                )
-                continue
-
-            if not (
-                r.status_code == 200
-                and r.json()["status"] == "OK"
-                and r.json()["confirmation"] is True
-            ):
-                if qr_display_thread and qr_display_thread.is_alive():
-                    qr_stop_event.set()
-                    qr_display_thread.join()
-                _LOGGER.error("Login request was not accepted")
-                raise Exception(r.content)
-
-            break
-
-        r = r.json()
-        response = r["payload"]["response"]
-        response_signature = r["payload"]["responseSignature"]
-
-        timer_1 = time.time()
-        SRP = CustomSRP()
-        A = SRP.SRPStage1()
-        timer_1 = time.time() - timer_1
-
-        r = self.session.post(
-            f"https://www.mitid.dk/mitid-code-app-auth/v1/authenticator-sessions/web/{self.current_authenticator_session_id}/init",
-            json={"randomA": {"value": A}},
-        )
-        if r.status_code != 200:
-            _LOGGER.error(f"Failed to init app protocol, status code {r.status_code}")
-            raise Exception(r.content)
-
-        timer_2 = time.time()
-        srpSalt = r.json()["srpSalt"]["value"]
-        randomB = r.json()["randomB"]["value"]
-
-        m = hashlib.sha256()
-        m.update(
-            base64.b64decode(response)
-            + self.current_authenticator_session_flow_key.encode("utf8")
-        )
-        password = m.hexdigest()
-
-        m1 = SRP.SRPStage3(
-            srpSalt, randomB, password, self.current_authenticator_session_id
-        )
-
-        unhashed_flow_value_proof = self.__create_flow_value_proof()
-        m = hashlib.sha256()
-        unhashed_flow_value_proof_key = "flowValues" + bytes_to_hex(SRP.K_bits)
-        m.update(unhashed_flow_value_proof_key.encode("utf8"))
-        flow_value_proof_key = m.digest()
-
-        flow_value_proof = hmac.new(
-            flow_value_proof_key, unhashed_flow_value_proof, hashlib.sha256
-        ).hexdigest()
-
-        timer_2 = time.time() - timer_2
-
-        r = self.session.post(
-            f"https://www.mitid.dk/mitid-code-app-auth/v1/authenticator-sessions/web/{self.current_authenticator_session_id}/prove",
-            json={"m1": {"value": m1}, "flowValueProof": {"value": flow_value_proof}},
-        )
-        if r.status_code != 200:
-            _LOGGER.error(
-                f"Failed to submit app response proof, status code {r.status_code}"
-            )
-            raise Exception(r.content)
-
-        timer_3 = time.time()
-        m2 = r.json()["m2"]["value"]
-        if not SRP.SRPStage5(m2):
-            raise Exception("m2 could not be validated during proving of app response")
-        auth_enc = base64.b64encode(
-            SRP.AuthEnc(base64.b64decode(pad(response_signature)))
-        ).decode("ascii")
-        timer_3 = time.time() - timer_3
-
-        front_end_processing_time = int((timer_1 + timer_2 + timer_3) * 1000)
-
-        r = self.session.post(
-            f"https://www.mitid.dk/mitid-code-app-auth/v1/authenticator-sessions/web/{self.current_authenticator_session_id}/verify",
-            json={
-                "encAuth": auth_enc,
-                "frontEndProcessingTime": front_end_processing_time,
-            },
-        )
-        if r.status_code != 204:
-            _LOGGER.error(
-                f"Failed to verify app response signature, status code {r.status_code}"
-            )
-            raise Exception(r.content)
-
-        r = self.session.post(
-            f"https://www.mitid.dk/mitid-core-client-backend/v2/authentication-sessions/{self.authentication_session_id}/next",
-            json={"combinationId": ""},
-        )
-        if r.status_code != 200:
-            _LOGGER.error(f"Failed to prove app login, status code {r.status_code}")
-            raise Exception(r.content)
-
-        r = r.json()
-        if r["errors"] and len(r["errors"]) > 0:
-            _LOGGER.error("Could not prove the app login")
-            raise Exception("Could not prove the app login. Please try again.")
-
-        self.finalization_authentication_session_id = r["nextSessionId"]
-        self.status_message = "App login was accepted, finalizing authentication"
-        _LOGGER.info(
-            "App login was accepted, you can now finalize authentication and receive your authorization code"
-        )
 
     def finalize_authentication_and_get_authorization_code(self):
         if not self.finalization_authentication_session_id:
