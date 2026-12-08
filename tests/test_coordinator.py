@@ -21,6 +21,8 @@ from custom_components.novafos.config_flow import OptionsFlowHandler
 from custom_components.novafos.const import (
     DOMAIN,
     HEATING_SENSOR_TYPES,
+    METHOD,
+    MITID,
 )
 from custom_components.novafos.coordinator import (
     NovafosUpdateCoordinator,
@@ -126,7 +128,10 @@ async def test_four_instances_have_independent_statistics_and_sensors(monkeypatc
 @pytest.mark.parametrize("target", [None, "entry-1"])
 async def test_token_service_refreshes_all_or_selected_entry(target):
     coordinators = {
-        f"entry-{index}": SimpleNamespace(async_refresh=AsyncMock())
+        f"entry-{index}": SimpleNamespace(
+            async_refresh=AsyncMock(),
+            entry=SimpleNamespace(options={METHOD: MITID} if index == 3 else {}),
+        )
         for index in range(4)
     }
     services = Mock()
@@ -144,7 +149,7 @@ async def test_token_service_refreshes_all_or_selected_entry(target):
         data["config_entry_id"] = target
     await handler(SimpleNamespace(data=data))
     for entry_id, coordinator in coordinators.items():
-        if target is None or entry_id == target:
+        if (target is None and entry_id != "entry-3") or entry_id == target:
             assert coordinator.access_token == "new-token"
             assert coordinator.access_token_date_updated
             coordinator.async_refresh.assert_awaited_once()
@@ -198,7 +203,7 @@ async def test_statistics_options_ignore_removed_grouped_setting(
         _insert_external_hourly_statistics=AsyncMock(),
     )
 
-    await NovafosUpdateCoordinator._async_update_data(coordinator)
+    await NovafosUpdateCoordinator._async_update_with_token(coordinator, "", "")
 
     assert coordinator._insert_statistics.await_count == int(authenticated)
     api.get_grouped_statistics.assert_not_called()
@@ -588,7 +593,7 @@ async def test_external_hourly_statistics_recorder_roundtrip(
         )
 
     coordinator._insert_external_hourly_statistics = insert_external
-    await NovafosUpdateCoordinator._async_update_data(coordinator)
+    await NovafosUpdateCoordinator._async_update_with_token(coordinator, "", "")
     await hass.async_add_executor_job(recorder.block_till_done)
     assert coordinator._insert_statistics.await_count == int(authenticated)
     api.get_meter_types.assert_not_called()

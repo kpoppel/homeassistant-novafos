@@ -13,6 +13,7 @@ import json
 import requests
 
 _LOGGER = logging.getLogger(__name__)
+_REQUEST_TIMEOUT = 30
 
 
 class LoginFailed(Exception):
@@ -105,12 +106,15 @@ class Novafos:
                 )
                 return False
 
+    def clear_access_token(self) -> None:
+        """Discard the bearer used for a one-shot MitID sync."""
+        self._access_token = ""
+        self._access_token_date_updated = ""
+
     def get_customers(self, access_token=None):
         """Return the customers and addresses accessible to this login."""
         if access_token is not None:
-            if len(access_token) < 1200:
-                raise LoginFailed("Invalid access token")
-            self._access_token = "Bearer " + access_token
+            self._set_access_token(access_token)
         headers = {
             "Authorization": self._access_token,
         }
@@ -118,7 +122,7 @@ class Novafos:
         url = f"{self._api_url}/api/profile/get"
 
         try:
-            response = requests.get(url, headers=headers)
+            response = requests.get(url, headers=headers, timeout=_REQUEST_TIMEOUT)
         except requests.exceptions.RequestException as req_err:
             _LOGGER.error(
                 "Request error occurred while retrieving customer id: %s", req_err
@@ -129,9 +133,8 @@ class Novafos:
         # Handle HTTP status codes explicitly: 401/403 indicate invalid/expired token
         if response.status_code in (401, 403):
             _LOGGER.error(
-                "Authentication failed when retrieving customer id: %s %s",
+                "Authentication failed when retrieving customer id: HTTP %s",
                 response.status_code,
-                response.text,
             )
             raise LoginFailed("Invalid or expired access token")
 
@@ -178,8 +181,15 @@ class Novafos:
             self._customer_number,
         )
 
-    def get_meters(self, customer_id):
+    def _set_access_token(self, token: str) -> None:
+        if len(token) < 1200:
+            raise LoginFailed("Invalid access token")
+        self._access_token = "Bearer " + token
+
+    def get_meters(self, customer_id, access_token: str | None = None):
         """Discover active water and heating meters for one customer."""
+        if access_token is not None:
+            self._set_access_token(access_token)
         self._selected_customer_id = str(customer_id)
         self._get_customer_id()
         self._get_active_meters()
@@ -222,7 +232,9 @@ class Novafos:
         url = f"{self._api_url}/api/meter/customerActiveMeters"
 
         try:
-            response = requests.post(url, data=data, headers=headers)
+            response = requests.post(
+                url, data=data, headers=headers, timeout=_REQUEST_TIMEOUT
+            )
             if response.status_code in (401, 403):
                 raise LoginFailed("Invalid or expired access token")
             response.raise_for_status()
@@ -301,7 +313,7 @@ class Novafos:
             "Authorization": self._access_token,
         }
         url = f"{self._api_url}/api/consumption/availableTimeSeriesPeriods"
-        response = requests.get(url, headers=headers)
+        response = requests.get(url, headers=headers, timeout=_REQUEST_TIMEOUT)
         result_json = response.json()
 
         # Enable logging DEBUG to see all returned data from the API:
@@ -428,7 +440,9 @@ class Novafos:
 
         url = f"{self._api_url}/api/consumption/consumptionTimeSeries"
 
-        response = requests.post(url, json=data, headers=headers)
+        response = requests.post(
+            url, json=data, headers=headers, timeout=_REQUEST_TIMEOUT
+        )
         result_json = response.json()
 
         # Enable logging DEBUG to see all returned data from the API:

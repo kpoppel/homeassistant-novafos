@@ -8,8 +8,10 @@ from .services import async_setup_services
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import Platform
 from homeassistant.core import HomeAssistant
+from homeassistant.exceptions import HomeAssistantError
 
-from .const import DOMAIN
+from .const import DOMAIN, METHOD, MITID
+from .mitid_login import PANEL, async_register_mitid
 
 # The Novafos integration - not on PyPi, just bundled here.
 # Contrary to:
@@ -23,12 +25,11 @@ _LOGGER = logging.getLogger(__name__)
 
 PLATFORMS: list[Platform] = [Platform.SENSOR]
 
-# async def async_setup(hass: HomeAssistant, config: dict) -> bool:
-#    """Set up the Novafos component if we want to do more before the async_setup_entry()"""
-#      hass.data[DOMAIN] = {}
-#    or
-#      hass.data.setdefault(DOMAIN, {})
-#    return True
+
+async def async_setup(hass: HomeAssistant, config: dict) -> bool:
+    """Register the MitID UI, including before the first meter is configured."""
+    await async_register_mitid(hass)
+    return True
 
 
 async def update_listener(hass: HomeAssistant, entry: ConfigEntry):
@@ -37,9 +38,7 @@ async def update_listener(hass: HomeAssistant, entry: ConfigEntry):
 
     This code added because of reCAPTCHA login screen
     """
-    _LOGGER.debug(
-        "Options updated for Novafos entry %s : %s", entry.entry_id, entry.options
-    )
+    _LOGGER.debug("Options updated for Novafos entry %s", entry.entry_id)
     # Ensure the coordinator picks up the updated token/options
     coordinator = hass.data[DOMAIN][entry.entry_id]["coordinator"]
     # Update coordinator local copies from the stored entry options
@@ -47,7 +46,8 @@ async def update_listener(hass: HomeAssistant, entry: ConfigEntry):
     coordinator.access_token_date_updated = entry.options.get(
         "access_token_date_updated", ""
     )
-    await coordinator.async_request_refresh()
+    if entry.options.get(METHOD) != MITID:
+        await coordinator.async_request_refresh()
 
 
 async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
@@ -61,8 +61,21 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
         measurement_point_id=entry.data.get("measurement_point_id"),
     )
     coordinator = NovafosUpdateCoordinator(hass, api, entry)
-    # If you do not want to retry setup on failure, use
-    await coordinator.async_refresh()
+    login = hass.data[PANEL]
+    initial_token = login.take_initial_token(entry.unique_id)
+    if initial_token:
+        try:
+            await coordinator.async_sync_with_token(initial_token)
+        except HomeAssistantError:
+            _LOGGER.warning(
+                "Initial MitID sync failed for %s; use Sync with MitID to retry",
+                entry.entry_id,
+            )
+            await coordinator.async_refresh()
+        finally:
+            del initial_token
+    else:
+        await coordinator.async_refresh()
     # This one repeats connecting to the API until first success.
     # NOTE: Disabled because of login screen reCAPTCHA - need a valid token to perform refresh.
     # await coordinator.async_config_entry_first_refresh()

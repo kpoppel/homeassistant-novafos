@@ -10,40 +10,50 @@ import voluptuous as vol
 from .const import DOMAIN
 
 from homeassistant.core import callback
-from homeassistant.core import HomeAssistant
 from homeassistant.config_entries import ConfigFlowResult
 from homeassistant import config_entries
+from homeassistant.components.http.auth import (
+    KEY_HASS_REFRESH_TOKEN_ID,
+    current_request,
+)
 from homeassistant.exceptions import HomeAssistantError
 from homeassistant.const import CONF_NAME
+from homeassistant.helpers.selector import SelectSelector, SelectSelectorConfig
+from homeassistant.setup import async_setup_component
 
-from .const import DEFAULT_NAME
+from .const import DEFAULT_NAME, MANUAL, METHOD, MITID, PORTAL
+from .mitid.home_assistant import MitIDLogin
+from .mitid_login import PANEL, portal_url
 from .pynovafos.novafos import HTTPFailed, LoginFailed, Novafos
 
 import logging
 
 _LOGGER = logging.getLogger(__name__)
 
+AUTH_METHOD = SelectSelector(
+    SelectSelectorConfig(options=[MANUAL, MITID], translation_key=METHOD)
+)
 
-async def validate_input(hass: HomeAssistant, data: dict[str, Any]) -> dict[str, Any]:
-    """Validate the user input allows us to connect.
-
-    Data has the keys from STEP_USER_DATA_SCHEMA with values provided by the user.
-    """
-    # Returns True or False.  The API is not built for async operation
-    # therefore it is wrapped in an async executor function.
-    # NOTE: disabled due to reCAPTCHA login screen
-    # try:
-    #    api = Novafos(data["username"], data["password"], data["supplierid"])
-    #    await hass.async_add_executor_job(api.authenticate)
-    # except LoginFailed:
-    #    raise InvalidAuth
-    # except HTTPFailed:
-    #    raise CannotConnect
-    # NOTE: ^^^^ to here
-
-    # Return info to store in the config entry.
-    # title becomes the title on the integrations screen in the UI
-    return {"title": f"Novafos: {data['name']}"}
+# Municipality selector on https://novafos.dk/selvbetjening/regninger.
+_MUNICIPALITY_PLANTS = {
+    "alleroed": 642,
+    "ballerup": 378,
+    "egedal": 378,
+    "furesoe": 378,
+    "frederikssund": 642,
+    "gentofte": 676,
+    "gladsaxe": 676,
+    "hoersholm": 378,
+    "rudersdal": 642,
+}
+_MUNICIPALITY = "municipality"
+_MANUAL_PORTAL = "manual_portal"
+_MITID_MUNICIPALITY = SelectSelector(
+    SelectSelectorConfig(
+        options=[*_MUNICIPALITY_PLANTS, _MANUAL_PORTAL],
+        translation_key=_MUNICIPALITY,
+    )
+)
 
 
 class ConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
@@ -52,8 +62,15 @@ class ConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
     VERSION = 4
     MINOR_VERSION = 0
 
-    data: dict[str, Any] | None
-    options: dict[str, Any] | None
+    data: dict[str, Any]
+    options: dict[str, Any]
+    _mitid_session: str | None = None
+    _mitid_refresh_token_id: str | None = None
+    _mitid_municipality_portal: str | None = None
+
+    @property
+    def _mitid_login(self) -> MitIDLogin:
+        return self.hass.data[PANEL]
 
     async def async_step_user(
         self, user_input: dict[str, Any] | None = None
@@ -63,6 +80,7 @@ class ConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
         data_schema = {
             vol.Optional(CONF_NAME, default=DEFAULT_NAME): str,
             vol.Optional("use_external_statistics", default=True): bool,
+            vol.Optional(METHOD, default=MITID): AUTH_METHOD,
         }
 
         # First run - present dialog:
@@ -71,11 +89,129 @@ class ConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
                 step_id="user", data_schema=vol.Schema(data_schema)
             )
 
-        # Regardless of using manual token flow or service action we require a valid token to seed the sensor setup.
-        # Could have done this in a nother way though:  checkbox to select water, heating or both and a static setup.
-        self.data = user_input
-        self.options = {}
+        self.data = {key: value for key, value in user_input.items() if key != METHOD}
+        self.options = {METHOD: user_input.get(METHOD, MITID)}
+        if self.options[METHOD] == MITID:
+            return await self.async_step_mitid_municipality()
         return await self.async_step_manual_token_flow()
+
+    async def async_step_mitid_municipality(
+        self, user_input: dict[str, Any] | None = None
+    ) -> ConfigFlowResult:
+        """Choose the billing municipality or manual URL entry."""
+        if user_input is not None:
+            municipality = user_input[_MUNICIPALITY]
+            self._mitid_municipality_portal = (
+                None
+                if municipality == _MANUAL_PORTAL
+                else (
+                    "https://minforsyning-2.kmd.dk/"
+                    f"?plant={_MUNICIPALITY_PLANTS[municipality]}&utility=0"
+                )
+            )
+            return await self.async_step_mitid_start()
+        return self.async_show_form(
+            step_id="mitid_municipality",
+            data_schema=vol.Schema({vol.Required(_MUNICIPALITY): _MITID_MUNICIPALITY}),
+        )
+
+    async def async_step_mitid_start(
+        self, user_input: dict[str, Any] | None = None, *, error: str | None = None
+    ) -> ConfigFlowResult:
+        """Collect the user ID and a tenant URL only if entered manually."""
+        if user_input is not None:
+            try:
+                portal = portal_url(
+                    self._mitid_municipality_portal or user_input[PORTAL]
+                )
+            except ValueError:
+                error = "invalid_portal"
+            else:
+                if not user_input["mitid_username"].strip():
+                    error = "invalid_auth"
+                elif not await async_setup_component(self.hass, DOMAIN, {}):
+                    error = "cannot_connect"
+                else:
+                    try:
+                        self._mitid_session = self._mitid_login.start(
+                            portal, user_input["mitid_username"]
+                        )
+                    except HomeAssistantError:
+                        error = "mitid_busy"
+                    else:
+                        request = current_request.get()
+                        self._mitid_refresh_token_id = (
+                            request.get(KEY_HASS_REFRESH_TOKEN_ID)
+                            if request is not None
+                            else None
+                        )
+                        self.options[PORTAL] = portal
+                        return await self.async_step_mitid_wait()
+        data_schema: dict[vol.Required, type[str] | vol.All] = {}
+        if self._mitid_municipality_portal is None:
+            data_schema[vol.Required(PORTAL, default=self.options.get(PORTAL, ""))] = (
+                str
+            )
+        data_schema[vol.Required("mitid_username")] = vol.All(
+            str, vol.Length(min=1, max=128)
+        )
+        return self.async_show_form(
+            step_id="mitid_start",
+            data_schema=vol.Schema(data_schema),
+            errors={"base": error} if error else {},
+        )
+
+    async def async_step_mitid_wait(
+        self, user_input: dict[str, Any] | None = None
+    ) -> ConfigFlowResult:
+        """Display each challenge as the provider updates it."""
+        assert self._mitid_session is not None
+        return self._mitid_login.show_progress(
+            self, self._mitid_session, self._mitid_refresh_token_id
+        )
+
+    async def async_step_mitid_result(
+        self, user_input: dict[str, Any] | None = None
+    ) -> ConfigFlowResult:
+        """Discover addresses after approval, or let the user retry."""
+        assert self._mitid_session is not None
+        token = self._mitid_login.setup_token(self._mitid_session)
+        if token is not None:
+            error = await self._async_get_customers(token, one_shot=True)
+            if error is None:
+                return await self.async_step_address()
+        else:
+            session = self._mitid_login.sessions.get(self._mitid_session)
+            error = (
+                "mitid_failed"
+                if session is not None and session.snapshot["status"] == "error"
+                else "mitid_retry"
+            )
+        self._mitid_login.cancel(self._mitid_session)
+        self._mitid_session = None
+        return await self.async_step_mitid_start(error=error)
+
+    @callback
+    def async_remove(self) -> None:
+        """Cancel an unfinished MitID session when setup closes."""
+        if self._mitid_session is not None:
+            self._mitid_login.cancel(self._mitid_session)
+
+    async def _async_get_customers(self, token: str, *, one_shot: bool) -> str | None:
+        self._api = Novafos(timezone=self.hass.config.time_zone)
+        try:
+            customers = await self.hass.async_add_executor_job(
+                self._api.get_customers, token
+            )
+            self._customers = {str(customer["Id"]): customer for customer in customers}
+        except LoginFailed:
+            return "invalid_auth"
+        except (HTTPFailed, KeyError, TypeError):
+            return "cannot_connect"
+        finally:
+            if one_shot:
+                self._api.clear_access_token()
+        return None if self._customers else "no_addresses"
 
     async def async_step_manual_token_flow(
         self, user_input: dict[str, Any] | None = None
@@ -83,26 +219,16 @@ class ConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
         """Validate a token and discover the available addresses."""
         errors = {}
         if user_input is not None:
-            self._api = Novafos(timezone=self.hass.config.time_zone)
-            try:
-                customers = await self.hass.async_add_executor_job(
-                    self._api.get_customers, user_input["access_token"]
+            error = await self._async_get_customers(
+                user_input["access_token"], one_shot=False
+            )
+            if error is None:
+                self.options["access_token"] = user_input["access_token"]
+                self.options["access_token_date_updated"] = datetime.now().strftime(
+                    "%Y-%m-%dT%H:%M:%S"
                 )
-                self._customers = {
-                    str(customer["Id"]): customer for customer in customers
-                }
-            except LoginFailed:
-                errors["base"] = "invalid_auth"
-            except (HTTPFailed, KeyError, TypeError):
-                errors["base"] = "cannot_connect"
-            else:
-                if self._customers:
-                    self.options["access_token"] = user_input["access_token"]
-                    self.options["access_token_date_updated"] = datetime.now().strftime(
-                        "%Y-%m-%dT%H:%M:%S"
-                    )
-                    return await self.async_step_address()
-                errors["base"] = "no_addresses"
+                return await self.async_step_address()
+            errors["base"] = error
         return self.async_show_form(
             step_id="manual_token_flow",
             data_schema=vol.Schema({vol.Required("access_token"): str}),
@@ -121,11 +247,22 @@ class ConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
             if customer_id not in self._customers:
                 errors["base"] = "invalid_address"
             else:
+                one_shot = self.options.get(METHOD) == MITID
+                args: tuple[str, ...] = (customer_id,)
+                if one_shot:
+                    assert self._mitid_session is not None
+                    token = self._mitid_login.setup_token(self._mitid_session)
+                    if token is None:
+                        return await self.async_step_mitid_start(error="mitid_retry")
+                    args = (customer_id, token)
                 try:
                     meters = await self.hass.async_add_executor_job(
-                        self._api.get_meters, customer_id
+                        self._api.get_meters, *args
                     )
                 except LoginFailed:
+                    if one_shot:
+                        self._mitid_login.cancel(self._mitid_session)
+                        return await self.async_step_mitid_start(error="invalid_auth")
                     return self.async_show_form(
                         step_id="manual_token_flow",
                         data_schema=vol.Schema({vol.Required("access_token"): str}),
@@ -145,6 +282,9 @@ class ConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
                         )
                         return await self.async_step_metering()
                     errors["base"] = "no_meters"
+                finally:
+                    if one_shot:
+                        self._api.clear_access_token()
         addresses = {
             customer_id: ", ".join(
                 str(part)
@@ -177,10 +317,15 @@ class ConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
                 errors["base"] = "invalid_meter"
             else:
                 meter = self._meters[measurement_point_id]
-                await self.async_set_unique_id(
-                    f"{self.data['customer_id']}_{measurement_point_id}"
-                )
+                unique_id = f"{self.data['customer_id']}_{measurement_point_id}"
+                await self.async_set_unique_id(unique_id)
                 self._abort_if_unique_id_configured()
+                if self.options.get(METHOD) == MITID:
+                    assert self._mitid_session is not None
+                    token = self._mitid_login.take_setup_token(self._mitid_session)
+                    if token is None:
+                        return await self.async_step_mitid_start(error="mitid_retry")
+                    self._mitid_login.stage_initial_token(unique_id, token)
                 self.data["measurement_point_id"] = measurement_point_id
                 self.data["meter_type"] = meter["type"]
                 return self.async_create_entry(
@@ -227,6 +372,9 @@ class OptionsFlowHandler(config_entries.OptionsFlow):
             # Default to empty string.  This is used to make sure we can detect reasonable changes
             # to avoid hitting the API with bad data.
             data_schema = {
+                vol.Optional(
+                    METHOD, default=self._config_entry.options.get(METHOD, MANUAL)
+                ): AUTH_METHOD,
                 vol.Optional("access_token", default=""): str,
                 vol.Optional(
                     "use_external_statistics",
@@ -241,6 +389,13 @@ class OptionsFlowHandler(config_entries.OptionsFlow):
                 step_id="init", data_schema=vol.Schema(data_schema)
             )
 
+        if user_input.get(METHOD) == MITID:
+            self._mitid_options = {
+                key: value
+                for key, value in user_input.items()
+                if key not in {"access_token", "access_token_date_updated"}
+            }
+            return await self.async_step_mitid_settings()
         if user_input.get("access_token"):
             user_input["access_token_date_updated"] = datetime.now().strftime(
                 "%Y-%m-%dT%H:%M:%S"
@@ -253,6 +408,30 @@ class OptionsFlowHandler(config_entries.OptionsFlow):
                 "access_token_date_updated", ""
             )
         return self.async_create_entry(title="", data=user_input)
+
+    async def async_step_mitid_settings(
+        self, user_input: dict[str, Any] | None = None
+    ) -> ConfigFlowResult:
+        """Switch an existing meter to on-demand MitID authentication."""
+        errors = {}
+        if user_input is not None:
+            try:
+                self._mitid_options[PORTAL] = portal_url(user_input[PORTAL])
+            except ValueError:
+                errors["base"] = "invalid_portal"
+            else:
+                return self.async_create_entry(title="", data=self._mitid_options)
+        return self.async_show_form(
+            step_id="mitid_settings",
+            data_schema=vol.Schema(
+                {
+                    vol.Required(
+                        PORTAL, default=self._config_entry.options.get(PORTAL, "")
+                    ): str
+                }
+            ),
+            errors=errors,
+        )
 
 
 class CannotConnect(HomeAssistantError):

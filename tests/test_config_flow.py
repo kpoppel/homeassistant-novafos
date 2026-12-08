@@ -1,11 +1,15 @@
 """Address and measurement-point selection tests."""
 
+import asyncio
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock
 
 import pytest
 
 from custom_components.novafos.config_flow import ConfigFlow
+from custom_components.novafos.const import MANUAL, METHOD, MITID, PORTAL
+from custom_components.novafos.mitid.home_assistant import Session
+from custom_components.novafos.mitid_login import PANEL, create_mitid_login
 from custom_components.novafos.pynovafos.novafos import HTTPFailed, LoginFailed
 from homeassistant.data_entry_flow import AbortFlow
 
@@ -29,12 +33,21 @@ def flow(mocker):
     instance.hass = SimpleNamespace(
         config=SimpleNamespace(time_zone="Europe/Copenhagen"),
         async_add_executor_job=execute,
+        async_create_background_task=lambda coroutine, name: asyncio.create_task(
+            coroutine, name=name
+        ),
     )
     instance.async_show_form = Mock(
         side_effect=lambda **kwargs: {"type": "form", **kwargs}
     )
     instance.async_create_entry = Mock(
         side_effect=lambda **kwargs: {"type": "create_entry", **kwargs}
+    )
+    instance.async_show_progress = Mock(
+        side_effect=lambda **kwargs: {"type": "progress", **kwargs}
+    )
+    instance.async_show_progress_done = Mock(
+        side_effect=lambda **kwargs: {"type": "progress_done", **kwargs}
     )
     instance.async_set_unique_id = AsyncMock()
     instance._abort_if_unique_id_configured = Mock()
@@ -50,6 +63,15 @@ async def test_initial_setup_does_not_offer_grouped_sensors(flow):
     defaults = result["data_schema"]({})
     assert "use_grouped_sensors" not in defaults
     assert defaults["use_external_statistics"] is True
+
+
+@pytest.mark.asyncio
+async def test_initial_setup_defaults_to_mitid(flow):
+    instance, _api = flow
+    result = await instance.async_step_user()
+    defaults = result["data_schema"]({})
+    assert defaults.pop(METHOD) == MITID
+    assert (await instance.async_step_user(defaults))["step_id"] == "mitid_municipality"
 
 
 @pytest.mark.asyncio
@@ -140,7 +162,8 @@ async def test_four_entries_with_same_name_have_distinct_identities(flow):
     identities = set()
     for customer_id in ("11", "22"):
         for point_id in ("1001", "1002"):
-            await instance.async_step_user({"name": "Novafos"})
+            result = await instance.async_step_user({"name": "Novafos", METHOD: MANUAL})
+            assert result["step_id"] == "manual_token_flow"
             await instance.async_step_manual_token_flow({"access_token": "token"})
             await instance.async_step_address({"customer_id": customer_id})
             await instance.async_step_metering({"measurement_point_id": point_id})
@@ -156,3 +179,96 @@ async def test_token_expiring_during_meter_discovery_allows_retry(flow):
     result = await instance.async_step_address({"customer_id": "22"})
     assert result["step_id"] == "manual_token_flow"
     assert result["errors"] == {"base": "invalid_auth"}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("municipality", "plant"),
+    [("alleroed", 642), ("furesoe", 378), ("gladsaxe", 676)],
+)
+async def test_mitid_setup_uses_one_token_without_saving_it(
+    flow, mocker, municipality, plant
+):
+    instance, api = flow
+    login = create_mitid_login(instance.hass)
+    instance.hass.data = {PANEL: login}
+    mocker.patch(
+        "custom_components.novafos.config_flow.async_setup_component",
+        return_value=True,
+    )
+    mocker.patch.object(login, "start", return_value="test-session")
+    session = Session()
+    login.sessions["test-session"] = session
+    result = await instance.async_step_user({"name": "Novafos", METHOD: MITID})
+    assert result["step_id"] == "mitid_municipality"
+    selection = result["data_schema"]({"municipality": municipality})
+    result = await instance.async_step_mitid_municipality(selection)
+    assert result["step_id"] == "mitid_start"
+    portal = f"https://minforsyning-2.kmd.dk/?plant={plant}&utility=0"
+    credentials = result["data_schema"]({"mitid_username": "example-user"})
+    assert PORTAL not in credentials
+    result = await instance.async_step_mitid_start(credentials)
+    login.start.assert_called_once_with(portal, "example-user")
+    assert result["progress_action"] == "mitid_starting"
+    session.update({"status": "otp", "code": "001234"})
+    await result["progress_task"]
+    result = await instance.async_step_mitid_wait()
+    assert result["progress_action"] == "mitid_otp"
+    assert result["description_placeholders"] == {"code": "001234"}
+    session.token = "one-shot-token"
+    session.update({"status": "done"})
+    await result["progress_task"]
+    assert (await instance.async_step_mitid_wait())["next_step_id"] == "mitid_result"
+    assert (await instance.async_step_mitid_result())["step_id"] == "address"
+    await instance.async_step_address({"customer_id": "11"})
+    result = await instance.async_step_metering({"measurement_point_id": "1002"})
+    assert result["options"] == {METHOD: MITID, PORTAL: portal}
+    assert "mitid_username" not in result["data"]
+    assert login.take_initial_token("11_1002") == "one-shot-token"
+    assert login.take_initial_token("11_1002") is None
+    assert not login.sessions
+    api.get_customers.assert_called_once_with("one-shot-token")
+    api.get_meters.assert_called_once_with("11", "one-shot-token")
+    assert api.clear_access_token.call_count == 2
+
+
+@pytest.mark.asyncio
+async def test_mitid_manual_portal_fallback_preserves_url_validation(flow, mocker):
+    instance, _api = flow
+    session = Session()
+    login = create_mitid_login(instance.hass)
+    login.sessions["test-session"] = session
+    mocker.patch.object(login, "start", return_value="test-session")
+    instance.hass.data = {PANEL: login}
+    mocker.patch(
+        "custom_components.novafos.config_flow.async_setup_component",
+        return_value=True,
+    )
+    result = await instance.async_step_user({"name": "Novafos", METHOD: MITID})
+    result = await instance.async_step_mitid_municipality(
+        result["data_schema"]({"municipality": "manual_portal"})
+    )
+    result = await instance.async_step_mitid_start(
+        result["data_schema"]({PORTAL: "https://example.com", "mitid_username": "user"})
+    )
+    assert result["errors"] == {"base": "invalid_portal"}
+    login.start.assert_not_called()
+    result = await instance.async_step_mitid_start(
+        result["data_schema"](
+            {
+                PORTAL: "https://minforsyning-2.kmd.dk/?plant=123&utility=4",
+                "mitid_username": "user",
+            }
+        )
+    )
+    assert result["step_id"] == "mitid_wait"
+    login.start.assert_called_once_with(
+        "https://minforsyning-2.kmd.dk/?plant=123&utility=4", "user"
+    )
+    session.update({"status": "error"})
+    await result["progress_task"]
+    assert (await instance.async_step_mitid_wait())["next_step_id"] == "mitid_result"
+    result = await instance.async_step_mitid_result()
+    assert result["step_id"] == "mitid_start"
+    assert result["errors"] == {"base": "mitid_failed"}
+    assert session.snapshot == {"status": "cancelled"}

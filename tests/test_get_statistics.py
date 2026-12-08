@@ -154,7 +154,7 @@ def test_statistics_preserves_other_meter_and_retries_empty_day(
     values = {"heating": 20.0, "water": 0.3}
     water_available = False
 
-    def response(url, *, json, headers):
+    def response(url, *, json, headers, timeout):
         meter_type = meter_types[json["MeasurementPointId"]]
         missing = (
             meter_type == "water"

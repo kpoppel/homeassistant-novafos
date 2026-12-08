@@ -6,7 +6,7 @@ from homeassistant.helpers.update_coordinator import DataUpdateCoordinator
 from homeassistant.exceptions import HomeAssistantError
 
 
-from .const import DOMAIN
+from .const import DOMAIN, METHOD, MITID
 
 # Development help
 import logging
@@ -44,6 +44,12 @@ async def async_setup_services(hass: HomeAssistant, coordinator: DataUpdateCoord
         )
         for runtime in entries.values():
             entry_coordinator = runtime["coordinator"]
+            if entry_coordinator.entry.options.get(METHOD) == MITID:
+                if entry_id is not None:
+                    raise HomeAssistantError(
+                        "Use Sync with MitID for this Novafos meter"
+                    )
+                continue
             entry_coordinator.access_token = call.data["access_token"]
             entry_coordinator.access_token_date_updated = updated
             await entry_coordinator.async_refresh()

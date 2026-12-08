@@ -12,6 +12,10 @@ from homeassistant.const import UnitOfVolume
 from .model import NovafosSensorDescription
 
 DOMAIN = "novafos"
+METHOD = "auth_method"
+MANUAL = "manual"
+MITID = "mitid"
+PORTAL = "mitid_portal"
 
 # Default name for sensor prefix texts (possibly other things)
 DEFAULT_NAME = "Novafos"

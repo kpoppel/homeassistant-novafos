@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import asyncio
+
 # If debugging, use pre-seeded data:
 # from .pynovafos.sample_data import (
 #     get_active_meters,
@@ -33,7 +35,7 @@ from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, UpdateFailed
 from homeassistant.util import dt as dt_util
 
-from .const import DOMAIN, meter_statistics_key
+from .const import DOMAIN, METHOD, MITID, meter_statistics_key
 from .pynovafos.novafos import Novafos
 
 _LOGGER = logging.getLogger(__name__)
@@ -59,11 +61,29 @@ class NovafosUpdateCoordinator(DataUpdateCoordinator):
         self.access_token_date_updated = self.entry.options.get(
             "access_token_date_updated", ""
         )
+        self._sync_lock = asyncio.Lock()
 
         super().__init__(hass, _LOGGER, name="Novafos")
 
     async def _async_update_data(self):
         """Get the data for Novafos."""
+        async with self._sync_lock:
+            return await self._async_update_with_token(
+                self.access_token, self.access_token_date_updated
+            )
+
+    async def async_sync_with_token(self, token: str) -> None:
+        """Import data from one MitID approval without retaining its token."""
+        async with self._sync_lock:
+            try:
+                data = await self._async_update_with_token(
+                    token, dt.now().strftime("%Y-%m-%dT%H:%M:%S"), one_shot=True
+                )
+                self.async_set_updated_data(data)
+            finally:
+                self.api.clear_access_token()
+
+    async def _async_update_with_token(self, token, updated, *, one_shot=False):
         _LOGGER.debug("Performing token based authentication")
 
         debug = False
@@ -76,10 +96,10 @@ class NovafosUpdateCoordinator(DataUpdateCoordinator):
 
         meter_year_data = None
         hourly_statistics = None
-        if await self.hass.async_add_executor_job(
-            self.api.authenticate_using_access_token,
-            self.access_token,
-            self.access_token_date_updated,
+        if (one_shot or self.entry.options.get(METHOD) != MITID) and (
+            await self.hass.async_add_executor_job(
+                self.api.authenticate_using_access_token, token, updated
+            )
         ):
             # Retrieve latest data from the API
             # if True:
@@ -93,6 +113,8 @@ class NovafosUpdateCoordinator(DataUpdateCoordinator):
                 data = (self.api._meter_data, meter_year_data)  # , last_state)
             except Exception as ex:
                 raise UpdateFailed(f"The service is unavailable: {ex}")
+        elif one_shot:
+            raise UpdateFailed("Novafos did not accept the MitID access token")
         else:
             meter_type = self.entry.data.get("meter_type")
             dummy_data = (
