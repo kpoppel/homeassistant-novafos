@@ -17,7 +17,8 @@ and use your own domain. Keep the [upstream notices and licenses](NOTICE).
 - **Dashboard:** Serve the [shared JavaScript module](mitid_ui.js) and
   call `registerMitIDCard` from [a small wrapper](../mitid_card.js) with the same domain as the backend.
   The wrapper sets the card name, entry label, and
-  optional status text; existing cards use `custom:<domain>-mitid-card` with optional `title` and `config_entry_id`.
+  optional status text. Use `custom:<domain>-mitid-card` with optional `title` and `config_entry_id`.
+  QR challenges use the same signed animated image as onboarding.
 - **Onboarding:** In your config flow, validate the provider selection, call `start(portal, username)` without
   an entry ID, and return `show_progress(flow, session_id, refresh_token_id)` from the wait step. Pass the
   initiating request's refresh token ID so the helper can sign the admin-only QR image URL. Copy the

@@ -370,14 +370,31 @@ class OptionsFlowHandler(config_entries.OptionsFlow):
     ) -> ConfigFlowResult:
         """Handle options flow."""
 
-        # First time called:
-        if user_input is None:
+        current_method = self._config_entry.options.get(METHOD, MANUAL)
+        errors = {}
+        if user_input is not None and user_input.get(METHOD) == MITID:
+            mitid_options = {
+                key: value
+                for key, value in user_input.items()
+                if key not in {"access_token", "access_token_date_updated", PORTAL}
+            }
+            if current_method != MITID:
+                self._mitid_options = mitid_options
+                return await self.async_step_mitid_settings()
+            try:
+                mitid_options[PORTAL] = portal_url(
+                    user_input.get(PORTAL, self._config_entry.options[PORTAL])
+                )
+            except ValueError:
+                errors["base"] = "invalid_portal"
+            else:
+                return self.async_create_entry(title="", data=mitid_options)
+
+        if user_input is None or errors:
             # Default to empty string.  This is used to make sure we can detect reasonable changes
             # to avoid hitting the API with bad data.
             data_schema = {
-                vol.Optional(
-                    METHOD, default=self._config_entry.options.get(METHOD, MANUAL)
-                ): AUTH_METHOD,
+                vol.Optional(METHOD, default=current_method): AUTH_METHOD,
                 vol.Optional("access_token", default=""): str,
                 vol.Optional(
                     "use_external_statistics",
@@ -387,18 +404,18 @@ class OptionsFlowHandler(config_entries.OptionsFlow):
                     ),
                 ): bool,
             }
-
+            if current_method == MITID:
+                data_schema[
+                    vol.Optional(PORTAL, default=self._config_entry.options[PORTAL])
+                ] = str
+            schema = vol.Schema(data_schema)
+            if user_input is not None:
+                schema = self.add_suggested_values_to_schema(schema, user_input)
             return self.async_show_form(
-                step_id="init", data_schema=vol.Schema(data_schema)
+                step_id="init", data_schema=schema, errors=errors
             )
 
-        if user_input.get(METHOD) == MITID:
-            self._mitid_options = {
-                key: value
-                for key, value in user_input.items()
-                if key not in {"access_token", "access_token_date_updated"}
-            }
-            return await self.async_step_mitid_settings()
+        user_input.pop(PORTAL, None)
         if user_input.get("access_token"):
             user_input["access_token_date_updated"] = datetime.now().strftime(
                 "%Y-%m-%dT%H:%M:%S"
@@ -415,7 +432,7 @@ class OptionsFlowHandler(config_entries.OptionsFlow):
     async def async_step_mitid_settings(
         self, user_input: dict[str, Any] | None = None
     ) -> ConfigFlowResult:
-        """Switch an existing meter to on-demand MitID authentication."""
+        """Collect the portal when switching from manual tokens to MitID."""
         errors = {}
         if user_input is not None:
             try:
@@ -426,13 +443,7 @@ class OptionsFlowHandler(config_entries.OptionsFlow):
                 return self.async_create_entry(title="", data=self._mitid_options)
         return self.async_show_form(
             step_id="mitid_settings",
-            data_schema=vol.Schema(
-                {
-                    vol.Required(
-                        PORTAL, default=self._config_entry.options.get(PORTAL, "")
-                    ): str
-                }
-            ),
+            data_schema=vol.Schema({vol.Required(PORTAL): str}),
             errors=errors,
         )
 

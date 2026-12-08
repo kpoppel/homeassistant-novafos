@@ -63,7 +63,7 @@ Enabling external statistics backfills from that history without a new MitID app
 To update later, use the **Novafos MitID** dashboard card, select a meter, and click **Sync with MitID**.
 The sign-in form is hidden during approval and import. Afterward, the form reappears with the same meter selected,
 the MitID user ID cleared, and the result displayed until you start another sync.
-Existing entries can switch login methods in **Configure**. Home Assistant administrators can start a MitID sync.
+Use **Configure** to switch login methods. Home Assistant administrators can start a MitID sync.
 If you cancel an approval, wait for cancellation to finish before starting a new one.
 
 One approval imports available new data for all configured MitID meters at the selected utility that the account can

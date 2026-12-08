@@ -6,12 +6,58 @@ from unittest.mock import AsyncMock, Mock
 
 import pytest
 
-from custom_components.novafos.config_flow import ConfigFlow
+from custom_components.novafos.config_flow import ConfigFlow, OptionsFlowHandler
 from custom_components.novafos.const import MANUAL, METHOD, MITID, PORTAL
 from custom_components.novafos.mitid.home_assistant import Session
 from custom_components.novafos.mitid_login import MITID_LOGIN, create_mitid_login
 from custom_components.novafos.pynovafos.novafos import HTTPFailed, LoginFailed
 from homeassistant.data_entry_flow import AbortFlow
+
+
+@pytest.mark.parametrize(
+    ("portal_input", "expected_portal"),
+    [
+        ({}, "https://minforsyning-2.kmd.dk/?plant=378&utility=0"),
+        (
+            {PORTAL: "https://minforsyning-2.kmd.dk/?plant=0642"},
+            "https://minforsyning-2.kmd.dk/?plant=642&utility=0",
+        ),
+    ],
+)
+async def test_mitid_options_save_in_one_step(portal_input, expected_portal):
+    portal = "https://minforsyning-2.kmd.dk/?plant=378&utility=0"
+    flow = OptionsFlowHandler(
+        SimpleNamespace(options={METHOD: MITID, PORTAL: portal}, data={})
+    )
+
+    form = await flow.async_step_init()
+    assert form["data_schema"]({})[PORTAL] == portal
+    result = await flow.async_step_init(
+        {METHOD: MITID, "use_external_statistics": False, **portal_input}
+    )
+    assert result["type"] == "create_entry"
+    assert result["data"] == {
+        METHOD: MITID,
+        PORTAL: expected_portal,
+        "use_external_statistics": False,
+    }
+
+
+async def test_mitid_options_reject_invalid_portal_in_place():
+    flow = OptionsFlowHandler(
+        SimpleNamespace(
+            options={
+                METHOD: MITID,
+                PORTAL: "https://minforsyning-2.kmd.dk/?plant=378&utility=0",
+            },
+            data={},
+        )
+    )
+    result = await flow.async_step_init(
+        {METHOD: MITID, PORTAL: "invalid", "use_external_statistics": False}
+    )
+    assert result["step_id"] == "init"
+    assert result["errors"] == {"base": "invalid_portal"}
 
 
 @pytest.fixture

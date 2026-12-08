@@ -50,8 +50,7 @@ class MitIDCard extends HTMLElement {
 
   disconnectedCallback() {
     clearTimeout(this.pollTimer);
-    clearInterval(this.frameTimer);
-    this.pollTimer = this.frameTimer = undefined;
+    this.pollTimer = undefined;
     if (this.session && this.status) this.renderChallenge({ status: "starting" });
   }
 
@@ -251,7 +250,7 @@ class MitIDCard extends HTMLElement {
     this.status.dataset.state = state;
   }
 
-  renderChallenge({ status, reason, frames = [], code = "" }) {
+  renderChallenge({ status, reason, image_url, code = "" }) {
     const { messages } = this.ui;
     const errors = {
       sync_failed: messages.sync_error,
@@ -265,22 +264,12 @@ class MitIDCard extends HTMLElement {
     this.cancel.disabled = this.cancelPending ?? false;
     this.code.hidden = status !== "otp";
     this.code.textContent = status === "otp" ? code : "";
-    this.qr.hidden = status !== "qr" || frames.length !== 2;
+    this.qr.hidden = status !== "qr" || !image_url;
     if (this.qr.hidden) {
-      clearInterval(this.frameTimer);
-      this.frameTimer = undefined;
       this.qr.removeAttribute("src");
-      this.frames = [];
-    } else if (!this.frameTimer || frames.some((frame, index) => frame !== this.frames[index])) {
-      clearInterval(this.frameTimer);
-      this.frames = frames;
-      let index = 0;
-      const flip = () => {
-        this.qr.src = `data:image/svg+xml;charset=utf-8,${encodeURIComponent(frames[index])}`;
-        index = 1 - index;
-      };
-      flip();
-      this.frameTimer = setInterval(flip, 1000);
+    } else if (this.qr.getAttribute("src")?.split("?")[0] !== image_url.split("?")[0]) {
+      // A new signature for the same revision must not restart the animation.
+      this.qr.src = image_url;
     }
   }
 }

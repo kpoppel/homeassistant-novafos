@@ -219,6 +219,18 @@ class MitIDLogin:
                 _SESSION_TTL, self.sessions.pop, key, None
             )
 
+    def _qr_image_url(
+        self, key: str, session: Session, refresh_token_id: str | None
+    ) -> str | None:
+        if len(session.snapshot.get("frames", [])) != 2:
+            return None
+        return async_sign_path(
+            self.hass,
+            f"{self.qr_path}/{key}/{session.revision}",
+            timedelta(seconds=_APPROVAL_TIMEOUT),
+            refresh_token_id=refresh_token_id,
+        )
+
     def show_progress(
         self,
         flow: ConfigFlow,
@@ -236,15 +248,8 @@ class MitIDLogin:
         status = session.snapshot["status"]
         placeholders = None
         if status == "qr":
-            if len(session.snapshot.get("frames", [])) == 2:
-                placeholders = {
-                    "image_url": async_sign_path(
-                        self.hass,
-                        f"{self.qr_path}/{key}/{session.revision}",
-                        timedelta(seconds=_APPROVAL_TIMEOUT),
-                        refresh_token_id=refresh_token_id,
-                    )
-                }
+            if image_url := self._qr_image_url(key, session, refresh_token_id):
+                placeholders = {"image_url": image_url}
             else:
                 status = "starting"
         elif status == "otp":
@@ -304,8 +309,21 @@ class MitIDLogin:
                 self.cancel(msg.get("session", ""))
                 result = None
             else:
-                session = self.sessions.get(msg.get("session", ""))
-                result = session.snapshot if session else {"status": "expired"}
+                key = msg.get("session", "")
+                session = self.sessions.get(key)
+                if session is None:
+                    result = {"status": "expired"}
+                elif session.snapshot["status"] == "qr":
+                    image_url = self._qr_image_url(
+                        key, session, connection.refresh_token_id
+                    )
+                    result = (
+                        {"status": "qr", "image_url": image_url}
+                        if image_url
+                        else {"status": "starting"}
+                    )
+                else:
+                    result = session.snapshot
             connection.send_result(msg["id"], result)
 
         websocket_api.async_register_command(self.hass, websocket_mitid)

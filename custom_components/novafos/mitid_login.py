@@ -39,7 +39,7 @@ async def _sync_entries(
 ) -> None:
     def selected_entry() -> ConfigEntry:
         entry = _mitid_entries(hass).get(entry_id)
-        if entry is None or entry.options.get(PORTAL) != portal:
+        if entry is None or entry.options[PORTAL] != portal:
             raise HomeAssistantError(
                 "The selected Novafos entry is no longer configured for this login"
             )
@@ -61,8 +61,7 @@ async def _sync_entries(
         if candidate_id == entry_id:
             continue
         if (
-            entry.options.get(METHOD) != MITID
-            or entry.options.get(PORTAL) != portal
+            entry.options[PORTAL] != portal
             or entry.data.get("customer_id") not in customer_ids
         ):
             continue
@@ -85,8 +84,7 @@ def create_mitid_login(hass: HomeAssistant) -> MitIDLogin:
 
     def entry_portal(entry_id: str) -> str | None:
         entry = _mitid_entries(hass).get(entry_id)
-        portal = entry.options.get(PORTAL) if entry is not None else None
-        return portal if isinstance(portal, str) else None
+        return entry.options[PORTAL] if entry is not None else None
 
     return MitIDLogin(
         hass,

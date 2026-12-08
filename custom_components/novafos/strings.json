@@ -95,6 +95,7 @@
       "init": {
         "data": {
           "auth_method": "Authentication method",
+          "mitid_portal": "Min Forsyning login URL",
           "access_token": "Insert a working access token (leave blank to keep current token)",
           "use_external_statistics": "Create external hourly consumption statistics for trend graphs"
         }

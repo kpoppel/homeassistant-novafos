@@ -96,6 +96,7 @@
             "init": {
                 "data": {
                     "auth_method": "Loginmetode",
+                    "mitid_portal": "Loginadresse til Min Forsyning",
                     "access_token": "Indsæt adgangstoken til opsætning eller opdatering af sensorer",
                     "use_external_statistics": "Opret eksterne timestatistikker til forbrugstendenser"
                 }

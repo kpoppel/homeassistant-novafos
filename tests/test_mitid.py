@@ -153,6 +153,7 @@ async def test_inline_qr_requires_signed_admin_access_and_expires_with_challenge
     hass,
     hass_client_no_auth,
     hass_client,
+    hass_ws_client,
     hass_read_only_access_token,
     enable_custom_integrations,
     mocker,
@@ -235,7 +236,19 @@ async def test_inline_qr_requires_signed_admin_access_and_expires_with_challenge
     ]
 
     login = hass.data[MITID_LOGIN]
-    session = next(iter(login.sessions.values()))
+    key, session = next(iter(login.sessions.items()))
+    dashboard = await hass_ws_client(hass)
+    await dashboard.send_json_auto_id(
+        {"type": "novafos/mitid", "action": "status", "session": key}
+    )
+    challenge = (await dashboard.receive_json())["result"]
+    assert set(challenge) == {"status", "image_url"}
+    assert challenge["status"] == "qr"
+    assert challenge["image_url"].split("?", 1)[0] == path
+    dashboard_image = await client.get(challenge["image_url"])
+    assert dashboard_image.status == 200
+    assert await dashboard_image.read() == await response.read()
+
     approved.set()
     assert session.task is not None
     await session.task
@@ -243,6 +256,7 @@ async def test_inline_qr_requires_signed_admin_access_and_expires_with_challenge
     step = await (await admin.get(flow_url)).json()
     assert step["step_id"] == "address"
     assert (await client.get(url)).status == 404
+    assert (await client.get(challenge["image_url"])).status == 404
     hass.config_entries.flow.async_abort(initial["flow_id"])
     assert session.token is None
     assert session.cleanup is not None
