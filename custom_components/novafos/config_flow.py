@@ -36,23 +36,31 @@ AUTH_METHOD = SelectSelector(
     SelectSelectorConfig(options=[MANUAL, MITID], translation_key=METHOD)
 )
 
-# Municipality selector on https://novafos.dk/selvbetjening/regninger.
-_MUNICIPALITY_PLANTS = {
-    "alleroed": 642,
-    "ballerup": 378,
-    "egedal": 378,
-    "furesoe": 378,
-    "frederikssund": 642,
-    "gentofte": 676,
-    "gladsaxe": 676,
-    "hoersholm": 378,
-    "rudersdal": 642,
+# (plant, utility) pairs from the Novafos billing page and supplier login links.
+_PORTAL_TENANTS = {
+    "alleroed": (642, 0),
+    "ballerup": (378, 0),
+    "egedal": (378, 0),
+    "furesoe": (378, 0),
+    "frederikssund": (642, 0),
+    "gentofte": (676, 0),
+    "gladsaxe": (676, 0),
+    "hoersholm": (378, 0),
+    "rudersdal": (642, 0),
+    "fredensborg": (62, 0),
+    "broenderslev_forsyning": (682, 0),
+    "energi_ikast": (464, 0),
+    "nyborg_forsyning": (120, 0),
+    "samn_forsyning": (654, 0),
+    "silkeborg_forsyning": (179, 1),
+    "vand_og_affald": (640, 0),
+    "vandmiljoe_randers": (646, 3),
 }
 _MUNICIPALITY = "municipality"
 _MANUAL_PORTAL = "manual_portal"
 _MITID_MUNICIPALITY = SelectSelector(
     SelectSelectorConfig(
-        options=[*_MUNICIPALITY_PLANTS, _MANUAL_PORTAL],
+        options=[*_PORTAL_TENANTS, _MANUAL_PORTAL],
         translation_key=_MUNICIPALITY,
     )
 )
@@ -100,17 +108,16 @@ class ConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
     async def async_step_mitid_municipality(
         self, user_input: dict[str, Any] | None = None
     ) -> ConfigFlowResult:
-        """Choose the billing municipality or manual URL entry."""
+        """Choose a Min Forsyning portal or enter its URL manually."""
         if user_input is not None:
-            municipality = user_input[_MUNICIPALITY]
-            self._mitid_municipality_portal = (
-                None
-                if municipality == _MANUAL_PORTAL
-                else (
-                    "https://minforsyning-2.kmd.dk/"
-                    f"?plant={_MUNICIPALITY_PLANTS[municipality]}&utility=0"
+            selection = user_input[_MUNICIPALITY]
+            if selection == _MANUAL_PORTAL:
+                self._mitid_municipality_portal = None
+            else:
+                plant, utility = _PORTAL_TENANTS[selection]
+                self._mitid_municipality_portal = (
+                    f"https://minforsyning-2.kmd.dk/?plant={plant}&utility={utility}"
                 )
-            )
             return await self.async_step_mitid_start()
         return self.async_show_form(
             step_id="mitid_municipality",

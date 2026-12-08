@@ -52,10 +52,12 @@ Enabling external statistics backfills from that history without a new MitID app
 
 ## MitID in Home Assistant
 
-1. Select **MitID** during setup, then choose the municipality for your Novafos bill. Home Assistant uses the
-   corresponding Min Forsyning login URL. If your municipality is missing or uses a different portal, choose
-   **Enter a login URL manually** and copy your Min Forsyning 2 login URL from the [Novafos billing page](https://novafos.dk/selvbetjening/regninger).
-   Other portal types require the manual access-token method.
+1. Select **MitID** during setup, then choose your Novafos billing municipality or your utility provider.
+   The list also includes Brønderslev Forsyning, Energi Ikast, Fredensborg Forsyning, Nyborg Forsyning,
+   Samn Forsyning, Silkeborg Forsyning, Vand og Affald (Svendborg), and Vandmiljø Randers.
+   If your portal isn't listed, choose **Enter a login URL manually** and use the Min Forsyning 2 login URL
+   from your provider. For Novafos, for example, this is from the [Novafos billing page](https://novafos.dk/selvbetjening/regninger) page. If the URL contains `/Login` or `/login`, remove that path and keep the `plant` and
+   `utility` query parameters. Other portal types require the manual access-token method.
 2. Enter your MitID user ID and unlock the MitID app. Scan the rotating QR code shown in the setup dialog,
    or use the one-time code if that option is enabled in your MitID app.
 3. After approval, setup continues automatically so you can select the address and meter.

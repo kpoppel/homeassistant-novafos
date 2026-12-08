@@ -12,6 +12,14 @@
                 "gladsaxe": "Gladsaxe",
                 "hoersholm": "Hørsholm",
                 "rudersdal": "Rudersdal",
+                "fredensborg": "Fredensborg Forsyning",
+                "broenderslev_forsyning": "Brønderslev Forsyning",
+                "energi_ikast": "Energi Ikast",
+                "nyborg_forsyning": "Nyborg Forsyning",
+                "samn_forsyning": "Samn Forsyning",
+                "silkeborg_forsyning": "Silkeborg Forsyning",
+                "vand_og_affald": "Vand og Affald (Svendborg)",
+                "vandmiljoe_randers": "Vandmiljø Randers",
                 "manual_portal": "Indtast loginadressen manuelt"
             }
         }
@@ -35,7 +43,7 @@
             "invalid_meter": "Vælg en af de tilgængelige målere.",
             "invalid_portal": "Indtast HTTPS-loginadressen til Min Forsyning for dit vandværk, inklusive værksnummeret.",
             "mitid_busy": "Et MitID-login er allerede i gang. Afslut eller annuller det, før du prøver igen.",
-            "mitid_failed": "MitID-login mislykkedes. Tjek dit bruger-ID, og prøv igen. Hvis du valgte den forkerte kommune, skal du lukke dialogen og begynde forfra.",
+            "mitid_failed": "MitID-login mislykkedes. Tjek dit bruger-ID, og prøv igen. Hvis du valgte den forkerte portal, skal du lukke dialogen og begynde forfra.",
             "mitid_user_not_found": "MitID kunne ikke finde dit bruger-ID. Tjek det, og prøv igen.",
             "mitid_portal_setup_required": "Gennemfør registrering, accept af vilkår eller valg af identitet på forsyningens hjemmeside, og prøv igen.",
             "mitid_retry": "MitID-login blev ikke gennemført eller er udløbet. Prøv igen.",
@@ -50,15 +58,15 @@
                 }
             },
             "mitid_municipality": {
-                "title": "Vælg din kommune",
-                "description": "Vælg kommunen for din Novafos-regning. Hvis den ikke er på listen, eller hvis du bruger en anden Min Forsyning-portal, kan du indtaste loginadressen manuelt.",
-                "data": {"municipality": "Kommune på regningen"}
+                "title": "Vælg din Min Forsyning-portal",
+                "description": "Vælg kommunen på din Novafos-regning eller dit forsyningsselskab. Hvis ingen af delene er på listen, kan du indtaste loginadressen til Min Forsyning manuelt.",
+                "data": {"municipality": "Kommune eller forsyningsselskab"}
             },
             "mitid_start": {
                 "title": "Log ind med MitID",
                 "description": "Dit MitID-bruger-ID bruges kun til denne godkendelse.",
                 "data": {"mitid_portal": "Loginadresse til Min Forsyning", "mitid_username": "MitID-bruger-ID"},
-                "data_description": {"mitid_portal": "Kopiér loginadressen til dit vandværk fra Novafos' regningsside."}
+                "data_description": {"mitid_portal": "Brug dit forsyningsselskabs loginadresse til Min Forsyning 2. Hvis der står /Login før ?, skal du fjerne /Login og beholde parametrene plant og utility."}
             },
             "mitid_wait": {
                 "title": "Godkend med MitID-appen"

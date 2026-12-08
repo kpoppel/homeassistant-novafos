@@ -220,11 +220,18 @@ async def test_token_expiring_during_meter_discovery_allows_retry(flow):
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    ("municipality", "plant"),
-    [("alleroed", 642), ("furesoe", 378), ("gladsaxe", 676)],
+    ("selection", "plant", "utility"),
+    [
+        ("alleroed", 642, 0),
+        ("furesoe", 378, 0),
+        ("gladsaxe", 676, 0),
+        ("fredensborg", 62, 0),
+        ("silkeborg_forsyning", 179, 1),
+        ("vandmiljoe_randers", 646, 3),
+    ],
 )
 async def test_mitid_setup_uses_one_token_without_saving_it(
-    flow, mocker, municipality, plant
+    flow, mocker, selection, plant, utility
 ):
     instance, api = flow
     login = create_mitid_login(instance.hass)
@@ -238,10 +245,10 @@ async def test_mitid_setup_uses_one_token_without_saving_it(
     login.sessions["test-session"] = session
     result = await instance.async_step_user({"name": "Novafos", METHOD: MITID})
     assert result["step_id"] == "mitid_municipality"
-    selection = result["data_schema"]({"municipality": municipality})
-    result = await instance.async_step_mitid_municipality(selection)
+    portal_choice = result["data_schema"]({"municipality": selection})
+    result = await instance.async_step_mitid_municipality(portal_choice)
     assert result["step_id"] == "mitid_start"
-    portal = f"https://minforsyning-2.kmd.dk/?plant={plant}&utility=0"
+    portal = f"https://minforsyning-2.kmd.dk/?plant={plant}&utility={utility}"
     credentials = result["data_schema"]({"mitid_username": "example-user"})
     assert PORTAL not in credentials
     result = await instance.async_step_mitid_start(credentials)
