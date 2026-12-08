@@ -13,13 +13,13 @@ from homeassistant.helpers.update_coordinator import (
     CoordinatorEntity,
     DataUpdateCoordinator,
 )
-
 from .const import (
     DOMAIN,
     WATER_SENSOR_TYPES,
     HEATING_SENSOR_TYPES,
     meter_statistics_key,
 )
+from .estimated_water import EstimatedWaterSensor
 
 from .model import NovafosSensorDescription
 
@@ -44,7 +44,7 @@ async def async_setup_entry(
     # From this field the sensors will get their values afterwards.
 
     # The sensors are defined in the const.py file
-    sensors: list[NovafosWaterSensor] = []
+    sensors: list[SensorEntity] = []
     # The coordinator data is already populated and this means it is possible to 'auto-discover' which sensors to create:
     if "water" in coordinator.data[0]:
         for description in WATER_SENSOR_TYPES:
@@ -52,6 +52,7 @@ async def async_setup_entry(
                 NovafosWaterSensor(name, coordinator, description, config.data)
             )
             # _LOGGER.debug("Adding Novafos sensor %s", description.name)
+        sensors.append(EstimatedWaterSensor(name, config.data))
 
     if "heating" in coordinator.data[0]:
         for description in HEATING_SENSOR_TYPES:

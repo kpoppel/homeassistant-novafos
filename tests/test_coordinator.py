@@ -15,9 +15,12 @@ from homeassistant.components.recorder.models import (
 )
 from homeassistant.components.recorder.statistics import valid_statistic_id
 from homeassistant.components.sensor import SensorStateClass
+from homeassistant.core import State
+from pytest_homeassistant_custom_component.common import mock_restore_cache_with_extra_data
 
 from custom_components import novafos as integration
 from custom_components.novafos import coordinator as coordinator_module
+from custom_components.novafos import estimated_water
 from custom_components.novafos.config_flow import OptionsFlowHandler
 from custom_components.novafos.const import (
     DOMAIN,
@@ -87,7 +90,7 @@ async def test_entry_setup_finishes_before_initial_mitid_import(monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_saved_grouped_setting_creates_only_hourly_sensors():
+async def test_saved_grouped_setting_creates_hourly_sensors_and_opt_in_estimate():
     coordinator = Mock()
     coordinator.data = ({"water": [], "heating": []}, None)
     entry = SimpleNamespace(
@@ -101,12 +104,21 @@ async def test_saved_grouped_setting_creates_only_hourly_sensors():
     add_entities = Mock()
     await async_setup_sensors(hass, entry, add_entities)
     entities = add_entities.call_args.args[0]
-    assert len(entities) == 2
-    assert {entity.unique_id for entity in entities} == {
+    estimate = next(
+        entity
+        for entity in entities
+        if isinstance(entity, estimated_water.EstimatedWaterSensor)
+    )
+    assert not estimate.entity_registry_enabled_default
+    assert {entity.unique_id for entity in entities if entity is not estimate} == {
         "novafos-water-statistics",
         "novafos-heating-statistics",
     }
-    assert all(entity.entity_description.key == "statistics" for entity in entities)
+    assert all(
+        entity.entity_description.key == "statistics"
+        for entity in entities
+        if entity is not estimate
+    )
 
 
 @pytest.mark.asyncio
@@ -547,6 +559,93 @@ async def test_external_hourly_statistics_backfill_handles_dst(
     ].args[:2]
     assert heating_metadata["statistic_id"] == "novafos:heating_hourly_consumption"
     assert len(heating_rows) == hour_count - 1
+
+
+@pytest.mark.asyncio
+async def test_estimated_water_caps_and_holds_after_restore(
+    async_setup_recorder_instance, hass, monkeypatch
+):
+    recorder = await async_setup_recorder_instance(hass)
+    hass.config.time_zone = "Europe/Copenhagen"
+    confirmed = datetime(2026, 1, 1, 6, tzinfo=timezone.utc)
+    hour = timedelta(hours=1)
+    statistic_id = "sensor.novafos_water_statistics"
+    metadata = StatisticMetaData(
+        mean_type=StatisticMeanType.NONE,
+        has_sum=True,
+        name=None,
+        source="recorder",
+        statistic_id=statistic_id,
+        unit_class="volume",
+        unit_of_measurement="m³",
+    )
+
+    async def import_rows(rows):
+        recorder_statistics.async_import_statistics(hass, metadata, rows)
+        await hass.async_add_executor_job(recorder.block_till_done)
+
+    def new_sensor():
+        sensor = estimated_water.EstimatedWaterSensor("Novafos", {})
+        sensor.entity_id = "sensor.novafos_estimated_water_meter"
+        sensor.hass = hass
+        return sensor
+
+    now = confirmed + 96 * hour
+    monkeypatch.setattr(estimated_water.dt_util, "utcnow", lambda: now)
+    monkeypatch.setattr(estimated_water, "async_track_time_interval", Mock())
+    sensor = new_sensor()
+    await sensor.async_added_to_hass()
+    assert sensor.native_value is None
+
+    await import_rows([StatisticData(start=confirmed - hour, state=0.0, sum=100.0)])
+    await sensor._async_update_estimate(now)
+    assert sensor.native_value == 100.0
+    await import_rows(
+        [
+            StatisticData(
+                start=confirmed + (index - 168) * hour,
+                state=float(index % 24 == 0),
+                sum=float(94 + index // 24),
+            )
+            for index in range(168)
+        ]
+    )
+    await sensor._async_update_estimate(confirmed + 25 * hour)
+    assert sensor.native_value == 102.0
+    await sensor._async_update_estimate(now)
+    assert sensor.native_value == 103.0
+    assert sensor.extra_state_attributes["confirmed_through"] == confirmed.isoformat()
+
+    # The new reading revises the prediction down. Later predictions must not
+    # release the hold, even if they exceed the floor.
+    await import_rows([StatisticData(start=confirmed + 71 * hour, state=0.0, sum=101.0)])
+    await sensor._async_update_estimate(now)
+    assert sensor.native_value == 103.0
+    assert sensor.extra_state_attributes["holding_for_confirmed_total"]
+
+    mock_restore_cache_with_extra_data(
+        hass,
+        [
+            (
+                State(
+                    sensor.entity_id,
+                    str(sensor.native_value),
+                    sensor.extra_state_attributes,
+                ),
+                sensor.extra_restore_state_data.as_dict(),
+            )
+        ],
+    )
+    now = confirmed + 144 * hour
+    sensor = new_sensor()
+    await sensor.async_added_to_hass()
+    assert sensor.native_value == 103.0
+    assert sensor.extra_state_attributes["holding_for_confirmed_total"]
+
+    await import_rows([StatisticData(start=now - 25 * hour, state=3.0, sum=104.0)])
+    await sensor._async_update_estimate(now)
+    assert sensor.native_value >= 104.0
+    assert not sensor.extra_state_attributes["holding_for_confirmed_total"]
 
 
 @pytest.mark.asyncio
