@@ -70,8 +70,10 @@ If you cancel an approval, wait for cancellation to finish before starting a new
 One approval imports available new data for all configured MitID meters at the selected utility that the account can
 access. KMD's access token lasts about an hour; the integration does not refresh it in the background or save it to
 disk, and discards it after the import. Historical statistics remain available between syncs. MitID user IDs, QR frames,
-and one-time codes are not saved by this integration. If the portal requires first-time registration, acceptance of
-terms, or interactive identity selection, complete those steps in a regular browser or use the manual-token fallback.
+and one-time codes are not saved by this integration. If NemLog-in asks which identity to use (several identities on one
+MitID, e.g. private person and management representative), the integration selects the private identity automatically.
+If the portal requires first-time registration or acceptance of terms, complete those steps in a regular browser or use
+the manual-token fallback.
 
 ### Sync directly from a dashboard
 
