@@ -424,3 +424,107 @@ def test_nemlogin_broker_is_allowed_only_over_https_on_its_real_host():
         _check_auth_url("http://login.nemlog-in.dk/")
     with pytest.raises(RuntimeError):
         _check_auth_url("https://login.nemlog-in.dk.example.org/")
+
+
+_PICKER_HTML = """
+  <form method="post" action="/loginoption">
+    <input type="hidden" name="__RequestVerificationToken" value="csrf-secret">
+    <input type="hidden" name="ChosenOptionJson" value="">
+    <input type="hidden" name="SessionStorageActiveSessionUuid" value="">
+  </form>
+  <div class="list-link-box"><a class="list-link" href="#"
+     data-loginoptions='{"Type":"Professional","Id":"biz"}'>
+     <div class="list-link-text">Ledelsesrepr\u00e6sentant Example ApS</div></a></div>
+  <div class="list-link-box"><a class="list-link" href="#"
+     data-loginoptions='{"Type":"Private","Id":"me","Cvr":null}'>
+     <div class="list-link-text">Privatperson</div></a></div>
+"""
+
+
+def _picker_auth(picker_html=_PICKER_HTML, repeat_picker=False):
+    auth = KMDMitIDAuthenticator()
+    auth.mitid_client = Mock()
+    auth.session = session = Mock()
+    session.redirect_handler.oidc_code = None
+    session.redirect_handler.capture.return_value = False
+    session.get_cookie.side_effect = lambda name, default="": (
+        "uuid-1" if name == "SessionUuid" else default
+    )
+    picker_url = "https://nemlog-in.mitid.dk/loginoption"
+    token_response = Mock()
+    token_response.json.return_value = {"access_token": "access-secret"}
+    calls = []
+
+    def post(url, **kwargs):
+        calls.append((url, kwargs))
+        n = len(calls)
+        if n == 1:
+            return Mock(url=picker_url, status_code=200, text=picker_html)
+        if n == 2:
+            if repeat_picker:
+                return Mock(url=picker_url, status_code=200, text=picker_html)
+            return Mock(
+                url="https://nemlog-in.mitid.dk/loginoption",
+                status_code=200,
+                text='<form method="post" action="https://idpproxy.identity.kmd.dk/acs">'
+                '<input type="hidden" name="SAMLResponse" value="saml">'
+                '<input type="hidden" name="RelayState" value="relay"></form>',
+            )
+        if n == 3:
+            session.redirect_handler.oidc_code = "temporary-code"
+            return Mock(url=url, status_code=200)
+        return token_response
+
+    session.post.side_effect = post
+    return auth, calls
+
+
+def test_provider_answers_identity_chooser_with_private_profile():
+    auth, calls = _picker_auth()
+    assert auth.finalize_and_exchange_token() == "access-secret"
+    url, kwargs = calls[1]
+    assert url == "https://nemlog-in.mitid.dk/loginoption"
+    assert kwargs["data"] == {
+        "__RequestVerificationToken": "csrf-secret",
+        "ChosenOptionJson": '{"Type":"Private","Id":"me","Cvr":null}',
+        "SessionStorageActiveSessionUuid": "uuid-1",
+    }
+    # The SAML form served from /loginoption is followed, not re-answered.
+    assert calls[2][0] == "https://idpproxy.identity.kmd.dk/acs"
+    assert calls[2][1]["data"] == {"SAMLResponse": "saml", "RelayState": "relay"}
+
+
+def test_provider_stops_when_identity_chooser_comes_back():
+    auth, calls = _picker_auth(repeat_picker=True)
+    with pytest.raises(ApprovalFailed) as err:
+        auth.finalize_and_exchange_token()
+    assert err.value.reason is FailureReason.PORTAL_SETUP_REQUIRED
+    assert len(calls) == 2
+
+
+def test_provider_uses_first_identity_when_none_is_recognisably_private():
+    html = _PICKER_HTML.replace("Privatperson", "Jens Hansen").replace(
+        '"Type":"Private"', '"Type":"X"'
+    )
+    auth, calls = _picker_auth(html)
+    # First option is a business profile -> the unknown one wins over it.
+    assert auth.finalize_and_exchange_token() == "access-secret"
+    assert (
+        calls[1][1]["data"]["ChosenOptionJson"] == '{"Type":"X","Id":"me","Cvr":null}'
+    )
+
+
+def test_provider_answers_radio_variant_of_identity_chooser():
+    html = """
+      <form method="post" action="/loginoption/select">
+        <input type="hidden" name="__RequestVerificationToken" value="csrf-secret">
+        <label for="a">Erhverv Example ApS</label>
+        <input id="a" type="radio" name="selection" value="company" checked>
+        <label for="b">Privat</label>
+        <input id="b" type="radio" name="selection" value="private">
+      </form>
+    """
+    auth, calls = _picker_auth(html)
+    assert auth.finalize_and_exchange_token() == "access-secret"
+    assert calls[1][0] == "https://nemlog-in.mitid.dk/loginoption/select"
+    assert calls[1][1]["data"]["selection"] == "private"
