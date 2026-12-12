@@ -118,6 +118,118 @@ def _form_payload(form: Any) -> dict[str, str]:
     return payload
 
 
+_PRIVATE_OPTION_RE = re.compile(
+    r"\b(privat(?:person)?|personlig|private|personal|citizen|borger)\b", re.I
+)
+_NON_PRIVATE_OPTION_RE = re.compile(
+    r"erhverv|virksomhed|medarbejder|ledelsesrepr|fuldmagt|\bcvr\b|business|"
+    r"company|employee|organi[sz]ation|power of attorney|representative",
+    re.I,
+)
+
+
+def _login_option_score(text: str) -> int:
+    """2 = clearly private, 1 = unknown, 0 = clearly business/delegated."""
+    if _NON_PRIVATE_OPTION_RE.search(text):
+        return 0
+    if _PRIVATE_OPTION_RE.search(text):
+        return 2
+    return 1
+
+
+def _pick_index(labels: list[tuple[str, str]]) -> int:
+    """Prefer the private profile; otherwise NemLog-in's first (default) option.
+
+    Each label is (visible text, extra data); the visible text decides, and the
+    extra data (option JSON, value) can only promote a neutral option to private,
+    since the private option's JSON may still carry empty CVR/company keys.
+    """
+    scores = []
+    for text, extra in labels:
+        score = _login_option_score(text)
+        if score == 1 and _PRIVATE_OPTION_RE.search(extra):
+            score = 2
+        scores.append(score)
+    best = max(scores)
+    return scores.index(best)
+
+
+def _login_option_request(
+    soup: Any, url: str, get_cookie: Any = None
+) -> tuple[str, dict[str, str], int, int]:
+    """Build the NemLog-in /loginoption submission for the private identity.
+
+    NemLog-in shows one ``<a class="list-link" data-loginoptions="{json}">`` per
+    identity (private person, business, power of attorney) and a hidden form;
+    the browser posts the form with ``ChosenOptionJson`` set to the chosen JSON.
+    A radio-button variant is handled as a fallback.
+
+    Returns (action_url, payload, chosen_index, option_count).
+    """
+    form = soup.find("form")
+    if form is None:
+        raise ApprovalFailed(FailureReason.PORTAL_SETUP_REQUIRED)
+    payload: dict[str, str] = {}
+    for inp in form.find_all("input"):
+        name = inp.get("name")
+        typ = (inp.get("type") or "text").lower()
+        if not name or typ in ("submit", "button", "image", "reset", "radio"):
+            continue
+        payload[name] = inp.get("value") or ""
+
+    links = soup.select("a[data-loginoptions]")
+    if links:
+        labels = [
+            (link.get_text(" ", strip=True), str(link["data-loginoptions"]))
+            for link in links
+        ]
+        idx = _pick_index(labels)
+        payload["ChosenOptionJson"] = str(links[idx]["data-loginoptions"])
+        count = len(links)
+    else:
+        radios = [r for r in form.find_all("input", {"type": "radio"}) if r.get("name")]
+        if not radios:
+            raise ApprovalFailed(FailureReason.PORTAL_SETUP_REQUIRED)
+        labels = []
+        for radio in radios:
+            label = (
+                soup.find("label", attrs={"for": radio.get("id")})
+                if radio.get("id")
+                else None
+            )
+            if label is None:
+                label = radio.find_parent("label")
+            text = " ".join(
+                (
+                    label.get_text(" ", strip=True) if label is not None else "",
+                    str(radio.get("aria-label") or ""),
+                )
+            )
+            labels.append((text, str(radio.get("value") or "")))
+        idx = _pick_index(labels)
+        payload[str(radios[idx]["name"])] = str(radios[idx].get("value") or "")
+        count = len(radios)
+
+    # NemLog-in's page script refreshes these from cookies before submitting.
+    if get_cookie is not None:
+        for field, cookie in (
+            ("SessionStorageActiveSessionUuid", "SessionUuid"),
+            ("SessionStorageActiveChallenge", "Challenge"),
+        ):
+            value = get_cookie(cookie, "")
+            if isinstance(value, str) and value:
+                payload[field] = value
+    return _form_action_url(form, url), payload, idx, count
+
+
+def _is_identity_chooser(url: str, html: str | None) -> bool:
+    """NemLog-in's /loginoption chooser, not the SAML form served from it."""
+    if "/loginoption" not in (url or ""):
+        return False
+    soup = BeautifulSoup(html or "", "html.parser")
+    return soup.find("input", {"name": "SAMLResponse"}) is None
+
+
 def _is_auto_post_form(form: Any) -> bool:
     """True when the form has no fields a human would have to fill in."""
     for inp in form.find_all("input"):
@@ -593,13 +705,44 @@ class KMDMitIDAuthenticator:
             redact_url(r_comp.url)[:160],
         )
 
-        if "/loginoption" in r_comp.url:
-            raise ApprovalFailed(FailureReason.PORTAL_SETUP_REQUIRED)
-
         # Multi-hop <form> submission loop (NemLog-in -> idpproxy -> identity.kmd.dk -> easy-energy-identity)
         cur = r_comp
-        for hop in range(MAX_FORM_HOPS):
-            if self.session.redirect_handler.oidc_code:
+        chooser_submitted = False
+        for hop in range(MAX_FORM_HOPS + 1):
+            if _is_identity_chooser(cur.url, cur.text):
+                # Several identities on one MitID: answer NemLog-in's chooser
+                # once. Seeing it again means the choice was rejected.
+                if chooser_submitted or hop == MAX_FORM_HOPS:
+                    raise ApprovalFailed(FailureReason.PORTAL_SETUP_REQUIRED)
+                chooser_submitted = True
+                action_url, payload, idx, count = _login_option_request(
+                    BeautifulSoup(cur.text, "html.parser"),
+                    cur.url,
+                    self.session.get_cookie,
+                )
+                _LOGGER.info(
+                    "Post-MitID: NemLog-in identity chooser, selecting option %d of %d",
+                    idx + 1,
+                    count,
+                )
+                cur = self.session.post(
+                    action_url,
+                    data=payload,
+                    headers={"Referer": cur.url},
+                    timeout=self.timeout,
+                )
+                _LOGGER.debug(
+                    "Post-MitID: identity chooser -> %s (status=%s)",
+                    redact_url(cur.url)[:160],
+                    cur.status_code,
+                )
+                if (
+                    not self.session.redirect_handler.oidc_code
+                    and cur.status_code >= 400
+                ):
+                    cur.raise_for_status()
+                continue
+            if hop == MAX_FORM_HOPS or self.session.redirect_handler.oidc_code:
                 break
             if self.session.redirect_handler.capture(cur.url):
                 break
